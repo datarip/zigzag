@@ -192,6 +192,10 @@
   Test: TabDropTests.theLastChildOfAnOpenFolderPicksInsideOrAfterIt
 - Just below a row with no children → moving the pointer a full step right from where the tab was picked up sets the line one level in, so the tab becomes that row's first child. Short of that step it lands after the row.
   Test: TabDropTests.aRowWithNoChildrenPicksAFirstChildOrSibling
+- While a row, a card or a picked set is carried, the carried copy's top sits at the pointer and its left edge sits a fixed distance to the right, so the insertion line's indent shows at every level and the card stays on screen. The copy may cover the rest of the line. The offset is set when the copy is picked up and does not change, so the copy moves at the pointer's step. The line's place, level and target do not change.
+  Test: SidebarCardDragTests.theCardTopSitsAtTheCursor
+  Test: SidebarCardDragTests.theLineLeftEdgeShowsAtEveryLevel
+  Test: SidebarCardDragTests.theLeadNeverChangesDuringTheDrag
 - The last tab under a tab leaves → that tab's chevron goes too.
   Test: NestedTabRowsTests.theChevronGoesWithTheLastTabUnderIt
 - ⌃⇧→ (View › Tabs › Nest Tab) → the tab you're on goes under the tab above it at its level, with the tabs under it; ⌃⇧← (Unnest Tab) → it goes a level out, just after the tab it was under and that tab's run.
