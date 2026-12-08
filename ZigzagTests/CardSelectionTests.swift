@@ -38,15 +38,15 @@ struct CardSelectionTests {
         }
     }
 
-    private func fixture(favorites count: Int) throws -> Fixture {
+    private func fixture(favorites count: Int, columns: Int = 3) throws -> Fixture {
         let space = Library.shared.spaces[0].id
         let favorites = makeFavorites(count, space: space)
         let manager = TabManager(spaceID: space)
         let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 700))
         controller.window?.orderFront(nil)
-        // Three to a row, whatever the window's width: the range is the visual order.
-        controller.sidebar.favorites.columnsOverride = 3
-        controller.sidebar.pinnedTiles.columnsOverride = 3
+        // The range is the visual order, so each case pins the columns it checks.
+        controller.sidebar.favorites.columnsOverride = columns
+        controller.sidebar.pinnedTiles.columnsOverride = columns
         controller.sidebar.layoutSubtreeIfNeeded()
         return Fixture(space: space, profile: Library.shared.profileID(ofSpace: space),
                        favorites: favorites, manager: manager, controller: controller)
@@ -134,6 +134,30 @@ struct CardSelectionTests {
             // The first row only: the fourth card is on the next row.
             #expect(f.controller.cardPick.ids == Array(f.favorites.prefix(3)).map(\.id))
             #expect(!(try tile(grid, f.favorites[3].id).isMarked))
+        }
+    }
+
+    @Test func aHorizontalCardRangeFollowsFiveColumns() throws {
+        try withLibrary {
+            let f = try fixture(favorites: 10, columns: 5)
+            defer { f.controller.window?.close(); f.manager.invalidate() }
+            let grid = f.controller.sidebar.favorites
+            try tile(grid, f.favorites[0].id).onClick?(click(.command))
+            try tile(grid, f.favorites[4].id).onClick?(click(.shift))
+            #expect(f.controller.cardPick.ids == Array(f.favorites.prefix(5)).map(\.id))
+            #expect(!(try tile(grid, f.favorites[5].id).isMarked), "the sixth card starts the second row")
+        }
+    }
+
+    @Test func aHorizontalCardRangeFollowsSixColumns() throws {
+        try withLibrary {
+            let f = try fixture(favorites: 12, columns: 6)
+            defer { f.controller.window?.close(); f.manager.invalidate() }
+            let grid = f.controller.sidebar.favorites
+            try tile(grid, f.favorites[0].id).onClick?(click(.command))
+            try tile(grid, f.favorites[5].id).onClick?(click(.shift))
+            #expect(f.controller.cardPick.ids == Array(f.favorites.prefix(6)).map(\.id))
+            #expect(!(try tile(grid, f.favorites[6].id).isMarked), "the seventh card starts the second row")
         }
     }
 

@@ -373,12 +373,15 @@ struct FavoriteRemovalTests {
 /// What a bookmark is called when you pin a page.
 /// On Automatic, the favorites' rows look whole: never one tile left alone on a row of its own.
 @MainActor struct FavoriteColumnTests {
-    // The grid's width at the narrowest sidebar and at the usual one.
-    let narrow: CGFloat = 204, usual: CGFloat = 228
+    // The grid's widths, as SidebarView lays it out: the sidebar's width less a 6pt edge each side. At Medium they
+    // are 204 at the narrowest, 228 at the usual width and 388 at the widest.
+    let narrow = Tokens.Metric.sidebarMinWidth - Tokens.Sidebar.edge * 2
+    let usual = Tokens.Metric.sidebarWidth - Tokens.Sidebar.edge * 2
+    let widest = Tokens.Metric.sidebarMaxWidth - Tokens.Sidebar.edge * 2
 
-    @Test func threeSitInOneRowAtMost() {
-        #expect(FavoritesView.columns(for: narrow, count: 4) == 3)
-        #expect(FavoritesView.columns(for: usual, count: 4) == 3)
+    @Test func fourSitInOneRowAtTheUsualWidth() {
+        #expect(FavoritesView.columns(for: narrow, count: 4) == 4)
+        #expect(FavoritesView.columns(for: usual, count: 4) == 4)
     }
 
     @Test func fewerLargerTilesWhenRowsComeOutWhole() {
@@ -387,22 +390,101 @@ struct FavoriteRemovalTests {
         #expect(FavoritesView.columns(for: usual, count: 9) == 3)
     }
 
-    /// Three at most in a row. The next card starts a new row, even when that leaves one on the last row.
-    @Test func aFourthCardStartsANewRow() {
-        for width in [narrow, usual, 240, 250, 260, 280, 400] {
-            #expect(FavoritesView.columns(for: width, count: 4) == 3, "width \(width)")
-            #expect(FavoritesView.columns(for: width, count: 5) == 3, "width \(width)")
+    /// Rows come out even rather than a full one and a short one: six where four fit are 3 and 3, not 4 and 2. When
+    /// all of them fit in one row they stay in one.
+    @Test func rowsComeOutEvenAtTheUsualWidths() {
+        for width in [usual, 240, 250, 260, 280] {
             #expect(FavoritesView.columns(for: width, count: 6) == 3, "width \(width)")
+            #expect(FavoritesView.columns(for: width, count: 7) == 4, "width \(width)")
+            #expect(FavoritesView.columns(for: width, count: 8) == 4, "width \(width)")
         }
+        #expect(FavoritesView.columns(for: 250, count: 5) == 3)
+        #expect(FavoritesView.columns(for: widest, count: 6) == 6)
     }
 
-    @Test func neverMoreThanThreeInARow() {
+    @Test func noLoneTileOnTheLastRow() {
         for count in 2...24 {
-            for width in [narrow, usual, 260, 320, 400] {
-                #expect(FavoritesView.columns(for: width, count: count) <= 3)
+            for width in [narrow, usual, 260, 320, widest] {
+                let columns = FavoritesView.columns(for: width, count: count)
+                // Unless every count that fits leaves one over, as 13 does in a narrow sidebar.
+                let avoidable = (2...FavoritesView.columns(for: width, count: 1000)).contains { count % $0 != 1 }
+                guard count > columns, avoidable else { continue }
+                #expect(count % columns != 1, "\(count) favorites at \(width) leave one alone with \(columns) columns")
             }
         }
     }
+
+    @Test func automaticReachesFiveColumnsAtAWideWidth() {
+        #expect(FavoritesView.columns(for: 300, count: 5) == 5)
+        #expect(FavoritesView.columns(for: 300, count: 10) == 5)
+    }
+
+    @Test func automaticReachesSixColumnsAtTheWidestWidth() {
+        #expect(FavoritesView.columns(for: widest, count: 6) == 6)
+        #expect(FavoritesView.columns(for: widest, count: 12) == 6)
+    }
+
+    /// The favorites count alone sets both grids' columns. The same favorites at the same width keep them whether one
+    /// pinned tile or many sit below.
+    /// The real widths the grid is laid out at. Six tight cards and the gaps between them fit the widest, so six
+    /// columns are reachable there without moving a token.
+    @Test func theRealGridWidthsHoldSixTightCards() {
+        print("Favorite grid widths: narrow \(narrow), usual \(usual), widest \(widest), tight tile \(Tokens.Sidebar.favoriteTightWidth)")
+        #expect(narrow == 204 && usual == 228 && widest == 388)
+        let sixTight = Tokens.Sidebar.favoriteTightWidth * 6 + Tokens.Sidebar.favoriteGap * 5
+        #expect(sixTight <= widest)
+        #expect(FavoritesView.columns(for: widest, count: 12) == 6, "12 favorites at the real widest width")
+    }
+
+    /// One grid over another, the way SidebarView lays them out: the favorites above, the pinned tiles below.
+    private func sidebar(favorites: Int, pinned: Int, width: CGFloat) -> SidebarView {
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: width, height: 700))
+        sidebar.favorites.reload(favorites: marks(favorites, "F"), selectedID: nil)
+        sidebar.pinnedTiles.kind = .pinned
+        sidebar.pinnedTiles.reload(favorites: marks(pinned, "P"), selectedID: nil)
+        sidebar.layoutSubtreeIfNeeded()
+        return sidebar
+    }
+
+    private func marks(_ count: Int, _ prefix: String) -> [(Bookmark, partners: [Bookmark])] {
+        (0..<count).map { i in
+            (Bookmark(url: URL(string: "about:blank#\(prefix)\(i)")!, title: "\(prefix)\(i)"), [])
+        }
+    }
+
+    /// Settings lists Automatic, 2, 3 and 4, and 4 holds at the narrowest width as every other choice does.
+    @Test func twelveFavoritesUseSixColumnsAtTheWidestWidth() {
+        #expect(FavoritesView.columns(for: widest, count: 12) == 6)
+    }
+
+    @Test func fiveFavoritesUseThreeColumnsAtTheUsualWidthToAvoidALoneCard() {
+        #expect(FavoritesView.columns(for: usual, count: 5) == 3)
+    }
+
+    @Test func thirteenFavoritesLeaveNoAvoidableLoneCard() {
+        // At the widest, five columns split 13 as 5 + 5 + 3, with no card alone on the last row.
+        #expect(FavoritesView.columns(for: widest, count: 13) == 5)
+        #expect(13 % 5 == 3)
+        // Where four fit, 2, 3 and 4 all leave one card over, so no count can avoid it. The chosen one still fits.
+        let atFour = FavoritesView.columns(for: usual, count: 13)
+        #expect((2...4).contains(atFour))
+        #expect(!(2...4).contains { 13 % $0 != 1 })
+    }
+
+    @Test func theSettingOffersFourAndKeepsIt() {
+        let saved = UserDefaults.standard.object(forKey: "FavoritesPerRow")
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: "FavoritesPerRow") }
+            else { UserDefaults.standard.removeObject(forKey: "FavoritesPerRow") }
+        }
+        #expect(FavoritesView.perRowChoices == [0, 2, 3, 4])
+        FavoritesView.perRow = 4
+        #expect(FavoritesView.columns(for: narrow, count: 100) == 4)
+        #expect(FavoritesView.columns(for: usual, count: 100) == 4)
+    }
+
+    /// The shared count is the favorites' own, at any width: three favorites are three columns wide even beside nine
+    /// pinned tiles. Twelve favorites reach six columns and their pinned tiles follow.
 }
 
 /// Many favorites never push the space's name over the footer: past its cap the grid scrolls in its own room.

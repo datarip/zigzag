@@ -243,7 +243,7 @@ nonisolated enum SidebarItem: Hashable {
         }
     }
 
-    /// A page's row, the one ⌘1–⌘9 count and opens: a folder can be picked, but it is no page.
+    /// A page's row, one the row walk stops at: a folder can be picked, but it is no page.
     var isPageRow: Bool {
         switch self {
         case .bookmark, .tab: true
@@ -388,7 +388,8 @@ final class SidebarListView: NSView {
     /// In a private window, the header says "Private" instead of the space name.
     var privateLabel = false
     private var shownSpaceID: UUID? { spaceOverride ?? manager?.currentSpaceID }
-    /// The pinned and tab rows showing, top to bottom, a split's one row once: what ⌘1–⌘9 count after the favorites.
+    /// The pinned and tab rows showing, top to bottom, a split's one row once: the stops the row walk takes after the
+    /// favorites.
     var pageRows: [SidebarItem] { items.filter(\.isPageRow) }
     /// The first row under the space's name: what the folded column (#737) puts between the favorites and the list.
     var firstRow: SidebarItem? { items.first { $0 != .header } }
@@ -432,7 +433,7 @@ final class SidebarListView: NSView {
         configure(row, for: item)
     }
 
-    /// While ⌘ is held: each row's number, by its place in `pageRows`. Empty: none.
+    /// The row's number while ⌘ is held: none, now that the number keys count the favorites only.
     func showNumbers(_ numbers: [SidebarItem: Int]) {
         self.numbers = numbers
         for (item, view) in rows { (view as? TabRowView)?.number = numbers[item] }

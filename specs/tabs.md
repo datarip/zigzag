@@ -191,8 +191,10 @@
   Test: TabNavigationTests.controlTabInThisSpaceSkipsOtherSpaces
   Test: TabNavigationTests.controlTabInThisSpaceWithOneTabDoesNothing
   Test: TabNavigationTests.theSettingOffersRecentTabsInThisSpace
-- ⌘1–⌘8 → that row of the sidebar; ⌘9, or a number past the end → the last row.
-  Test: NumberHintsTests.numbersGoToTheirPlaceAndNineToTheLast
+- ⌘1–⌘9 → the 1st to 9th favorite, and with the numbers up a typed number goes to its favorite. No number opens a pinned page, folder, pinned row or tab, and a number past the last favorite does nothing.
+  Test: NumberHintsTests.nineOpensTheNinthFavoriteWhenThereAreTwelve
+  Test: NumberHintsTests.oneThenZeroSelectsTen
+  Test: NumberHintsTests.aNumberPastTheLastFavoriteDoesNothing
 
 ## Nesting
 - Drag a tab and move the pointer a full step right → the line sets in a level and the drop puts it under the row above, as that tab's last, even one with nothing under it yet; never deeper than two levels, and never under or as a split.

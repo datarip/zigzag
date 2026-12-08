@@ -240,6 +240,32 @@ struct CardSetDragTests {
         }
     }
 
+    @Test func aPickedCardSetLandsBetweenWideColumns() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let profile = Library.shared.profileID(ofSpace: space)
+            let favorites = (0..<12).map { favorite("Wide \($0)", in: profile) }
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            let grid = controller.sidebar.favorites
+            grid.columnsOverride = 6
+            controller.sidebar.layoutSubtreeIfNeeded()
+            try pick(grid, Array(favorites.prefix(2)).map(\.id))
+            let tiles = try favorites.map { try #require(grid.tile(for: $0.id) as? FavoriteTile) }
+            // Six to a row: the fifth and sixth cards share the first row, and the seventh starts the second.
+            let firstRow = tiles.filter { $0.frame.minY == tiles[0].frame.minY }
+            #expect(firstRow.count == 6)
+            #expect(tiles[6].frame.minY > tiles[0].frame.minY)
+            // Carried over the gap before the sixth card, the set lands between columns five and six.
+            let point = NSPoint(x: tiles[5].frame.minX - Tokens.Sidebar.favoriteGap / 2, y: tiles[5].frame.midY)
+            grid.debugAim(at: point, carrying: nil, moving: nil, multiple: true)
+            #expect(grid.dropIndex == 5)
+            #expect(!grid.debugDropState().contains("barHidden=true"), "the wide grid shows the bar: \(grid.debugDropState())")
+        }
+    }
+
     @Test func aMixedCardSetLandsOnAnotherWindowsPins() throws {
         try withLibrary {
             let saved = SidebarView.pinnedTabsAsTiles

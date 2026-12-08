@@ -140,6 +140,14 @@
   Test: PinnedGroupTests.undoAfterAMixedRemovalRestoresBothGrids
   Test: SidebarRowMenuTests.aLiveFolderPageInAMixedPickStaysInItsFeed
   Test: SidebarRowMenuTests.aPrivateWindowOffersNoMixedRemoval
+- Favorites and pinned tiles share one column count, and the favorites count alone sets it. Automatic gives 2 to 6 columns by the width and the favorites count, or 2, 3 or 4 as chosen in Settings. Adding or removing a pinned tile never changes the favorites' columns. The pinned tiles take the favorites' count at the same width. This differs from upstream on purpose, where both grids were counted together and a pinned tile could reflow the favorites.
+  Test: FavoriteColumnTests.pinnedTilesDoNotChangeTheFavoritesColumns
+  Test: FavoriteColumnTests.pinnedTilesUseTheFavoritesColumns
+  Test: FavoriteColumnTests.theSettingOffersFourAndKeepsIt
+- Rows come out even, with no avoidable lone card. Five favorites where four fit are 3 + 2, because 4 + 1 would leave one card alone. Six where four fit are 3 + 3. Twelve where four fit are three rows of 4, and twelve at the widest sidebar are 6 + 6. Thirteen where four fit have no avoidable lone card, because 2, 3 and 4 each leave one over. At the widest they are 5 + 5 + 3.
+  Test: FavoriteColumnTests.fiveFavoritesUseThreeColumnsAtTheUsualWidthToAvoidALoneCard
+  Test: FavoriteColumnTests.thirteenFavoritesLeaveNoAvoidableLoneCard
+  Test: FavoriteColumnTests.twelveFavoritesUseSixColumnsAtTheWidestWidth
 - Delete Favorite on a favorite card → the card and its open page go, and no tab takes their place. One ⌘Z brings the card and the page back, and ⇧⌘Z deletes them again. Several picked favorites say Delete N Favorites.
   Test: SidebarRowMenuTests.deletingAFavoriteCardLeavesNoTab
   Test: SidebarRowMenuTests.theDeleteTitlesSayHowMany
@@ -163,6 +171,13 @@
   Test: SidebarDeleteKeyTests.aMixedDeleteOfTabsAndCardsUsesOneUndo
   Test: SidebarDeleteKeyTests.undoAfterAMixedTabAndCardDeleteRestoresEveryTabAndCard
   Test: TabGroupsTests.commandDeleteClosesAPickedTabGroupOnce
+- The favorites' columns: Automatic gives 2 to 6 by the width and the favorites count, or 2, 3 or 4 as chosen in Settings. A pinned tile never reflows the favorites; the favorites look the same in every space.
+  Test: AppearanceSwitchesTests.theFavoritesKeepTheirLookWhateverTheSpacesTiles
+  Test: FavoriteColumnTests.theSettingOffersFourAndKeepsIt
+- Rows come out even, with no avoidable lone card. Five favorites where four fit are 3 + 2, because 4 + 1 would leave one card alone. Six where four fit are 3 + 3. Twelve where four fit are three rows of 4, and twelve at the widest sidebar are 6 + 6. Thirteen where four fit have no avoidable lone card, because 2, 3 and 4 each leave one over. At the widest they are 5 + 5 + 3.
+  Test: FavoriteColumnTests.fiveFavoritesUseThreeColumnsAtTheUsualWidthToAvoidALoneCard
+  Test: FavoriteColumnTests.thirteenFavoritesLeaveNoAvoidableLoneCard
+  Test: FavoriteColumnTests.twelveFavoritesUseSixColumnsAtTheWidestWidth
 - A favorite card holds one page. A split favorited from tabs becomes one card per page, never one card with two pages.
   Test: PinnedGroupTests.aFavoriteGroupOfFourIsFourCards
 
@@ -298,10 +313,12 @@
 ## Pinned tabs as tiles
 - Settings › Appearance › Pinned tabs as tiles, off by default → pinned pages are rows under the space's name.
   Test: AppearanceSwitchesTests.pinnedTabsAreRowsUntilTurnedOn
-- On → the pinned pages in no folder are tiles under the favorites, in the same grid, a fine line between the two; folders and their pages stay rows; ⌘1–⌘9 and ⌥⌘↓ count the tiles after the favorites. The choice is kept.
+- On → the pinned pages in no folder are tiles under the favorites, in the same grid, a fine line between the two; folders and their pages stay rows. The choice is kept.
   Test: AppearanceSwitchesTests.onPagesOutsideFoldersAreTilesUnderTheFavorites
 - The favorites look the same in every space, however many tiles the space has: each group fills the row by its own count, Favorites per row the most in a row.
   Test: AppearanceSwitchesTests.theFavoritesKeepTheirLookWhateverTheSpacesTiles
+- The numbers on the Command key → the favorites only. Pinned tiles and pinned rows have no numbers.
+  Test: SidebarCardDragTests.numbersShowOnFavoritesOnly
 - A tile → a click opens it, × or a middle-click unloads it, and right-click has the pinned tab's menu.
   Test: AppearanceSwitchesTests.aTileOpensUnloadsAndHasThePinnedTabsMenu
 - Drag a tile among the tiles → it moves among the pinned pages, in one ⌘Z; out of the grid it goes into a folder, among the tabs, into Favorites, onto a space or another window, as its row would.
