@@ -205,6 +205,9 @@
 - Drag a tab right in its own place → the line shows set in, right under the row above.
   Test: NestedTabRowsTests.draggedRightTheLineSetsInRightUnderTheRowAbove
 - While a row, a card or a picked set is carried, the carried copy's top sits at the pointer and its left edge sits a fixed distance to the right, so the insertion line's indent shows at every level and the card stays on screen. The copy may cover the rest of the line. The offset is set when the copy is picked up and does not change, so the copy moves at the pointer's step. The line's place, level and target do not change.
+  Test: SidebarCardDragTests.theCardTopSitsAtTheCursor
+  Test: SidebarCardDragTests.theLineLeftEdgeShowsAtEveryLevel
+  Test: SidebarCardDragTests.theLeadNeverChangesDuringTheDrag
 - The last tab under a tab leaves → that tab's chevron goes too.
   Test: NestedTabRowsTests.theChevronGoesWithTheLastTabUnderIt
 - ⌃⇧→ (View › Tabs › Nest Tab) → the tab you're on goes under the tab above it at its level, with the tabs under it; ⌃⇧← (Unnest Tab) → it goes a level out, just after the tab it was under and that tab's run.
@@ -587,7 +590,7 @@
   Test: TouchMovesTests.aStillLiftedRowOpensItsMenu
 - Once a row has lifted under a finger, the list's scrolling can't take the finger; before that, moving scrolls the list at once.
   Test: TouchMovesTests.scrollingCantCancelAHoldOnceRecognized
-- A row carried by a finger near the top or bottom of the list → the list scrolls that way, faster nearer the edge.
+- A row carried by a finger near the top or bottom of the list, in the margin clear of the rows → the list scrolls that way, faster nearer the edge. Held on a row, the edge scrolls nothing.
   Test: TouchMovesTests.theListScrollsNearItsEdgesFasterNearer
 - A finger and the mouse drag a row the same way: reorder, into a folder, a split, another space.
   Test: TouchMovesTests.theMouseAndAFingerDriveTheSameDrag

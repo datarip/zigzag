@@ -681,3 +681,61 @@ struct SidebarPostTestFixTests {
     }
 
 }
+
+extension SidebarPostTestFixTests {
+    /// At the gap below Docs' block, sliding right past half a step goes inside Docs, after its last child Old.
+    @Test func belowTheDocsBlockPastHalfAStepGoesInsideDocs() throws {
+        let tree = folderLevels()
+        let e = SidebarItem.bookmark(try tree.pageID("E"))
+        let old = SidebarItem.folder(try tree.folderID("Old"))
+        let docsID = try tree.folderID("Docs")
+        let point = try tree.point(in: old, .below, x: SidebarListView.indent(depth: 2) + 2)
+        let drop = try #require(tree.drop(point, carrying: e, grabbedAt: 0, grabDepth: 0))
+        #expect(drop.folder == docsID, "the gap is inside Docs at its child level")
+        guard case .gap(_, _, let depth) = drop.place else {
+            Issue.record("a gap, not \(drop.place)")
+            return
+        }
+        #expect(depth == 2)
+        let line = try #require(tree.snapshot(carrying: e).line(for: drop, rowGap: Tokens.Sidebar.rowGap))
+        #expect(line.depth == 2, "the short line is at Docs' child level")
+    }
+}
+
+extension SidebarPostTestFixTests {
+    /// At the gap below the shut Old, sliding right goes inside Old, above its first child.
+    @Test func belowOldPastHalfAStepGoesInsideOld() throws {
+        let tree = folderLevels()
+        let e = SidebarItem.bookmark(try tree.pageID("E"))
+        let old = SidebarItem.folder(try tree.folderID("Old"))
+        let oldID = try tree.folderID("Old")
+        let point = try tree.point(in: old, .below, x: SidebarListView.indent(depth: 3) + 2)
+        let drop = try #require(tree.drop(point, carrying: e, grabbedAt: 0, grabDepth: 0))
+        #expect(drop.folder == oldID, "the gap is inside Old at its child level")
+        guard case .gap(_, _, let depth) = drop.place else {
+            Issue.record("a gap, not \(drop.place)")
+            return
+        }
+        #expect(depth == 3)
+        let line = try #require(tree.snapshot(carrying: e).line(for: drop, rowGap: Tokens.Sidebar.rowGap))
+        #expect(line.depth == 3)
+    }
+}
+
+extension SidebarPostTestFixTests {
+    /// A tab or a folder dragged below the shut Old slides right inside Old too, not only after Docs.
+    @Test func belowOldTheShortLineTakesATabOrFolderInsideOld() throws {
+        let tree = folderLevels()
+        let old = SidebarItem.folder(try tree.folderID("Old"))
+        let oldID = try tree.folderID("Old")
+        let point = try tree.point(in: old, .below, x: SidebarListView.indent(depth: 3) + 2)
+        let tab = SidebarItem.tab(UUID())
+        let byTab = try #require(tree.snapshot(carrying: tab).drop(at: point, pointerLevel: true))
+        #expect(byTab.folder == oldID)
+        #expect(byTab.place == .gap(above: old, below: .bookmark(try tree.pageID("E")), depth: 3))
+        let folder = SidebarItem.folder(UUID())
+        let byFolder = try #require(tree.drop(point, carrying: folder, grabbedAt: 0, grabDepth: 0))
+        #expect(byFolder.folder == oldID)
+        #expect(byFolder.place == .gap(above: old, below: .bookmark(try tree.pageID("E")), depth: 3))
+    }
+}
