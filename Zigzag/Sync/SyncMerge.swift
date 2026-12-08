@@ -264,6 +264,9 @@ enum SyncMerge {
         case .favorite(var v):
             v.position = position
             v.profile = map(v.profile)
+            v.pinnedOrigin = v.pinnedOrigin.map {
+                PinnedOrigin(spaceID: map($0.spaceID), folderID: $0.folderID.map(map), index: $0.index)
+            }
             return .favorite(v)
         default:
             return body

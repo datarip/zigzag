@@ -149,7 +149,7 @@ struct PinnedDropFixture {
 
     /// The snapshot a drag of `item` resolves against: the rows on show, the pages left without the ones that leave, and
     /// the folders they sit in. The line reads it too, so the test compares both answers from the same value.
-    func snapshot(carrying item: SidebarItem) -> DragSnapshot {
+    func snapshot(carrying item: SidebarItem, splittable: Set<SidebarItem> = []) -> DragSnapshot {
         let leaving = carried(item)
         let kind: DragKind = switch item {
         case .folder: .folder
@@ -158,7 +158,7 @@ struct PinnedDropFixture {
         }
         let folder: UUID? = if case .folder(let id) = item { id } else { nil }
         return DragSnapshot(rows: rows, order: order(without: leaving), fullOrder: pages.map(\.id), folders: folders,
-                            carried: leaving, kind: kind, carriedFolder: folder)
+                            carried: leaving, kind: kind, carriedFolder: folder, splittable: splittable)
     }
     // MARK: The place transaction
 
@@ -591,6 +591,23 @@ struct PinnedDropTests {
         #expect(aboveName == aboveEdge)
         #expect(aboveName.folder == nil)
         #expect(aboveName.place == .gap(above: empty, below: work, depth: 0))
+    }
+
+    /// A pinned page's middle is the split in the drop itself, as a tab's middle is: one answer for the line, the
+    /// offer and the landing.
+    @Test func aPinnedPagesMiddleIsASplitInTheDrop() throws {
+        let carried = SidebarItem.bookmark(try tree.pageID("F"))
+        let target = SidebarItem.bookmark(try tree.pageID("A"))
+        let row = try tree.row(target)
+        let point = NSPoint(x: row.frame.midX, y: row.frame.midY)
+        let snapshot = tree.snapshot(carrying: carried, splittable: [target])
+        let drop = try #require(snapshot.drop(at: point, grabbedAt: 0, grabDepth: 0))
+        #expect(drop.place == .onto(target))
+        #expect(drop.folder == (try tree.folderID("Work")))
+        // The row's top edge is still the gap above it.
+        let edge = NSPoint(x: row.frame.midX, y: row.frame.minY + 1)
+        let gap = try #require(snapshot.drop(at: edge, grabbedAt: 0, grabDepth: 0))
+        #expect(gap.place != .onto(target))
     }
 
     /// A folder's stored place puts it anywhere among its parent's children, with or without pages, and the list draws

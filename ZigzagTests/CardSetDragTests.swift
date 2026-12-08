@@ -53,6 +53,17 @@ struct CardSetDragTests {
         grid.draggingIDs = grid.markedIDs
     }
 
+    /// Waits for `condition` on the main actor, then returns whether it held. Fixed sleeps hide a moving window. This
+    /// waits for the state the test needs and reports the state it found.
+    private func until(_ seconds: Double = 6, _ condition: () -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return condition()
+    }
+
     @Test func aPickedFavoriteSetDragsAsOneStack() throws {
         try withLibrary {
             let space = Library.shared.spaces[0].id
@@ -92,6 +103,79 @@ struct CardSetDragTests {
             let stack = try #require(FavoritesView.carriedStack(count: grid.draggingIDs.count))
             #expect(stack.total == 3)
         }
+    }
+
+    /// One favorite is one picked row: its carried copy shows "1", not no badge at all.
+    @Test func aSingleFavoriteCardShowsOne() throws {
+        let stack = try #require(FavoritesView.carriedStack(count: 1), "a single favorite still carries a stack")
+        #expect(stack.total == 1)
+        #expect(CarriedCopy.stackText(for: stack) == "1")
+    }
+
+    /// One pinned tile is one picked row: its carried copy shows "1", not no badge at all.
+    @Test func aSinglePinnedTileShowsOne() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let space = Library.shared.spaces[0].id
+            _ = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/p0")!, title: "P0", to: space))
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            controller.reloadPinnedTiles()
+            controller.sidebar.layoutSubtreeIfNeeded()
+            let grid = controller.sidebar.pinnedTiles
+            #expect(grid.tileIDs.count == 1, "the one pin is the grid's one tile")
+            let stack = try #require(FavoritesView.carriedStack(count: grid.tileIDs.count), "a single tile still carries a stack")
+            #expect(stack.total == 1)
+            #expect(CarriedCopy.stackText(for: stack) == "1")
+        }
+    }
+
+    /// The badge is a count and nothing else: the total of every carried item, no noun, no breakdown and no "+".
+    @Test func aCarriedSetsBadgeSaysHowManyAreInIt() {
+        func text(_ total: Int) -> String {
+            CarriedCopy.stackText(for: .init(total: total))
+        }
+        #expect(text(1) == "1")
+        #expect(text(2) == "2", "two items read as their number")
+        #expect(text(5) == "5", "five items read as their number")
+        #expect(text(6) == "6", "six items read as their number")
+        // Two folders and fourteen tabs: the badge counts every item and says only "16".
+        #expect(text(16) == "16")
+        for total in [1, 2, 5, 6, 16, 128] {
+            let shown = text(total)
+            #expect(shown.allSatisfy { !$0.isLetter }, "the badge says no noun, actual \(shown)")
+            #expect(!shown.contains("+"), "the badge has no breakdown, actual \(shown)")
+        }
+    }
+
+    /// The badge keeps one width on a row and a card, fits three digits, and does not grow when the copy changes shape.
+    @Test func aCarriedCountKeepsOneSizeOnRowsAndCards() throws {
+        let appearance = try #require(NSAppearance(named: .aqua))
+        func copy(of size: NSSize, total: Int, alternate: NSSize? = nil) -> CarriedCopy {
+            let alt: (view: NSView, size: NSSize, grab: NSPoint, radius: CGFloat)? = alternate.map {
+                (view: NSView(), size: $0, grab: .zero, radius: 6)
+            }
+            return CarriedCopy(picture: nil, size: size, grab: .zero, at: .zero, appearance: appearance, ground: nil,
+                               radius: 6, stack: .init(total: total), alternate: alt)
+        }
+        let row = copy(of: NSSize(width: 400, height: 34), total: 1, alternate: NSSize(width: 240, height: 90))
+        let card = copy(of: NSSize(width: 240, height: 90), total: 1, alternate: NSSize(width: 400, height: 34))
+        let rowWidth = try #require(row.debugStackBadgeFrame).width
+        let cardWidth = try #require(card.debugStackBadgeFrame).width
+        #expect(rowWidth == cardWidth, "a row and a card show the same width")
+        #expect(rowWidth >= 40, "room for three digits")
+        let three = copy(of: NSSize(width: 240, height: 90), total: 128)
+        let threeWidth = try #require(three.debugStackBadgeFrame).width
+        #expect(threeWidth <= rowWidth, "three digits fit the same pill")
+        row.showsAlternate = true
+        let rowShaped = try #require(row.debugStackBadgeFrame).width
+        row.showsAlternate = false
+        let cardShaped = try #require(row.debugStackBadgeFrame).width
+        #expect(rowShaped == rowWidth && cardShaped == rowWidth, "changing shape does not grow the pill")
     }
 
     @Test func pickedFavoriteCardsReorderAsOneSet() throws {
@@ -1125,7 +1209,10 @@ struct CardSetDragTests {
             #expect(list.debugInsertionLine == nil, "the row takes it whole, with no line")
             try await Task.sleep(for: .milliseconds(150))
             #expect((list.groupRow(group) as? FolderRowView)?.isDropTarget == true, "the group row lights")
-            let groupDrop = grid.onDrop?(favorites[0], rowPoint)
+            // The window can be moved while the drag rests, so the drop reads the row's point again.
+            let liveRow = try #require(rows(list)["group:Card Group"])
+            let dropPoint = point(liveRow, in: window)
+            let groupDrop = grid.onDrop?(favorites[0], dropPoint)
             #expect(groupDrop?.handled == true)
             #expect(manager.tabs(inGroup: group).map(\.title) == ["Member", "Group One", "Group Two"],
                     "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
@@ -2224,6 +2311,32 @@ struct CardSetDragTests {
         }
     }
 
+    /// A live folder alone offers Move to Space, and its feed goes with it, undoably.
+    @Test func rightClickOnALiveFolderOffersMoveToSpace() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let folder = try #require(Library.shared.addLiveFolder(named: "Live Menu",
+                                                                   source: .feed(URL(string: "https://example.com/live/menu")!),
+                                                                   limit: 25, namedByFeed: false, in: space))
+            Library.shared.setLiveItems([LiveItem(key: "p0", url: URL(string: "https://example.com/live/menu/0")!,
+                                                  title: "Live Menu Page", bookmarkID: UUID())], ofFolder: folder.id)
+            let target = Library.shared.addSpace(name: "Live menu space").id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            let menu = try #require(SidebarMenus.folderMenu(for: try #require(Library.shared.folder(folder.id)),
+                                                            controller: controller))
+            let move = try #require(menuItem("Move to Space", in: menu), "a live folder offers Move to Space")
+            let targetItem = try #require(move.submenu.flatMap { menuItem("Live menu space", in: $0) })
+            choose(targetItem)
+            #expect(Library.shared.spaceID(ofFolder: folder.id) == target)
+            #expect(Library.shared.allBookmarkIDs(inFolder: folder.id).count == 1, "its page travels with it")
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.spaceID(ofFolder: folder.id) == space)
+        }
+    }
+
     @Test func rightClickMoveToTabsTakesThePickedPinnedRows() throws {
         try withLibrary {
             let space = Library.shared.spaces[0].id
@@ -2297,6 +2410,474 @@ struct CardSetDragTests {
                     "the first window's ring keeps its own space: \(rgba(firstTile.layer?.borderColor)) vs \(firstAccent)")
             #expect(close(rgba(secondTile.layer?.borderColor), secondAccent),
                     "the second window's ring keeps its own space")
+        }
+    }
+}
+
+/// A tab dropped on a space's dot in the same window takes the whole run nested under it, as a drop into another
+/// window's sidebar does: every child and grandchild, the same order and parents, one undo.
+@MainActor @Suite(.serialized)
+struct NestedRunSpaceDotTests {
+    private func withLibrary(_ body: () throws -> Void) rethrows {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        try body()
+    }
+
+    private func withLibraryAsync(_ body: () async throws -> Void) async rethrows {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        try await body()
+    }
+
+    private func window(_ manager: TabManager) -> BrowserWindowController {
+        let frame = NSRect(x: 0, y: 0, width: 640, height: 620)
+        let controller = BrowserWindowController(tabManager: manager, frame: frame)
+        controller.window?.setFrame(frame, display: false)
+        controller.window?.orderFront(nil)
+        controller.sidebar.list.reload(animated: false)
+        controller.sidebar.layoutSubtreeIfNeeded()
+        return controller
+    }
+
+    private func tab(_ title: String, in space: UUID, of manager: TabManager) -> Tab {
+        let tab = Tab(url: URL(string: "https://example.com/\(title.lowercased())")!, title: title, spaceID: space)
+        manager.adopt([tab], in: space)
+        return tab
+    }
+
+    private func nest(_ child: Tab, under parent: Tab, in space: UUID, of manager: TabManager) {
+        let at = manager.tabs(in: space).firstIndex { $0 === parent } ?? 0
+        manager.move(child, to: at + 1, nesting: .under(parent.id))
+    }
+
+    /// A group in another space, with two members and a tab after it.
+    private func targetGroup(in space: UUID, of manager: TabManager, open: Bool) throws -> UUID {
+        let one = tab("Group One", in: space, of: manager)
+        let two = tab("Group Two", in: space, of: manager)
+        _ = tab("Group Three", in: space, of: manager)
+        let group = try #require(manager.makeGroup(with: [one, two], name: "Reading"))
+        nest(two, under: one, in: space, of: manager)
+        manager.setGroupOpen(group, open)
+        return group
+    }
+
+    /// The group row's middle in the window's own points, as a finger's move takes them.
+    private func middleOfGroup(_ group: UUID, in controller: BrowserWindowController) throws -> NSPoint {
+        let row = try #require(controller.sidebar.list.groupRow(group))
+        return row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+    }
+
+    private func expectNestedRunInside(_ group: UUID, after before: [UUID],
+                                       run: (parent: Tab, child: Tab, grandchild: Tab),
+                                       open: Bool, of manager: TabManager) {
+        #expect(manager.tabs(inGroup: group).map(\.id) == before + [run.parent.id, run.child.id, run.grandchild.id],
+                "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
+        #expect(manager.tab(with: run.parent.id)?.parentID == nil)
+        #expect(manager.tab(with: run.child.id)?.parentID == run.parent.id)
+        #expect(manager.tab(with: run.grandchild.id)?.parentID == run.child.id)
+        #expect(manager.group(group)?.isOpen == open)
+    }
+
+    /// The list drawn, then the row picked up and let go on `space`'s dot, with the dot's own switch run as the
+    /// spring does. The caller sets up the marks between the reload and the drag.
+    private func show(_ controller: BrowserWindowController) {
+        controller.sidebar.reloadSpaces(current: controller.tabManager.currentSpaceID)
+        controller.sidebar.list.reload(animated: false)
+        controller.sidebar.layoutSubtreeIfNeeded()
+    }
+
+    private func dropOnDot(_ title: String, to space: UUID, in controller: BrowserWindowController) throws -> TouchCarry {
+        let dot = try #require(controller.sidebar.dot(for: space))
+        // The dot is in this window, so the finger takes its point there: a screen point here goes stale when the
+        // window is moved, as a window manager does.
+        let point = dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil)
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        #expect(controller.sidebar.list.debugBeginDrag("tab:\(title)"), "the row starts its drag")
+        finger.move(to: point)
+        controller.listSwitchSpaceDuringDrag(space)
+        #expect(controller.tabManager.currentSpaceID == space, "the dot switches before the release")
+        finger.release(at: point)
+        return finger
+    }
+
+    @Test func aNestedTabMovesWithItsWholeHierarchyToAnotherSpaceByTheDot() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Nested run dot").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            let parent = tab("Parent", in: personal, of: manager)
+            let child = tab("Child", in: personal, of: manager)
+            let grandchild = tab("Grandchild", in: personal, of: manager)
+            let sibling = tab("Sibling", in: personal, of: manager)
+            nest(child, under: parent, in: personal, of: manager)
+            nest(grandchild, under: child, in: personal, of: manager)
+            show(controller)
+            let finger = try dropOnDot("Parent", to: other, in: controller)
+            defer { finger.cancel() }
+            #expect(manager.tabs(in: personal).map(\.id) == [sibling.id], "the whole run leaves")
+            let moved = manager.tabs(in: other)
+            #expect(moved.map(\.id) == [parent.id, child.id, grandchild.id],
+                    "actual \(moved.map(\.displayTitle))")
+            #expect(moved.first?.parentID == nil)
+            #expect(manager.tab(with: child.id)?.parentID == parent.id)
+            #expect(manager.tab(with: grandchild.id)?.parentID == child.id)
+        }
+    }
+
+    @Test func pickedNestedTabsMoveWithEveryHierarchyToAnotherSpaceByTheDot() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Picked nested dot").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            let firstParent = tab("First Parent", in: personal, of: manager)
+            let firstChild = tab("First Child", in: personal, of: manager)
+            let secondParent = tab("Second Parent", in: personal, of: manager)
+            let secondChild = tab("Second Child", in: personal, of: manager)
+            nest(firstChild, under: firstParent, in: personal, of: manager)
+            nest(secondChild, under: secondParent, in: personal, of: manager)
+            show(controller)
+            controller.sidebar.list.mark(pages: [firstParent, firstChild, secondParent, secondChild])
+            #expect(controller.sidebar.list.marked.count == 4, "every child of both runs is picked")
+            let finger = try dropOnDot("First Parent", to: other, in: controller)
+            defer { finger.cancel() }
+            let moved = manager.tabs(in: other)
+            #expect(moved.map(\.id) == [firstParent.id, firstChild.id, secondParent.id, secondChild.id],
+                    "actual \(moved.map(\.displayTitle))")
+            #expect(manager.tab(with: firstChild.id)?.parentID == firstParent.id)
+            #expect(manager.tab(with: secondChild.id)?.parentID == secondParent.id)
+            #expect(manager.tabs(in: personal).isEmpty)
+        }
+    }
+
+    @Test func aPlainTabMovedByTheDotStillLandsAtTheTop() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Plain dot").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            let plain = tab("Plain", in: personal, of: manager)
+            let staying = tab("Staying", in: personal, of: manager)
+            let target = tab("Target", in: other, of: manager)
+            show(controller)
+            let finger = try dropOnDot("Plain", to: other, in: controller)
+            defer { finger.cancel() }
+            #expect(manager.tabs(in: other).map(\.id) == [plain.id, target.id],
+                    "actual \(manager.tabs(in: other).map(\.displayTitle))")
+            #expect(plain.parentID == nil)
+            #expect(manager.tabs(in: personal).map(\.id) == [staying.id])
+        }
+    }
+
+    @Test func undoAfterADotMoveRestoresEveryParentAndTheSourceOrder() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Undo nested dot").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            let parent = tab("Undo Parent", in: personal, of: manager)
+            let child = tab("Undo Child", in: personal, of: manager)
+            let grandchild = tab("Undo Grandchild", in: personal, of: manager)
+            let sibling = tab("Undo Sibling", in: personal, of: manager)
+            nest(child, under: parent, in: personal, of: manager)
+            nest(grandchild, under: child, in: personal, of: manager)
+            show(controller)
+            let finger = try dropOnDot("Undo Parent", to: other, in: controller)
+            defer { finger.cancel() }
+            #expect(manager.tabs(in: other).count == 3)
+            controller.sidebarUndo.undo()
+            #expect(manager.tabs(in: personal).map(\.id) == [parent.id, child.id, grandchild.id, sibling.id],
+                    "actual \(manager.tabs(in: personal).map(\.displayTitle))")
+            #expect(manager.tabs(in: other).isEmpty)
+            #expect(manager.tab(with: parent.id)?.parentID == nil)
+            #expect(manager.tab(with: child.id)?.parentID == parent.id)
+            #expect(manager.tab(with: grandchild.id)?.parentID == child.id)
+        }
+    }
+
+    private func rows(_ list: SidebarListView) -> [String: NSRect] {
+        Dictionary(uniqueKeysWithValues: list.debugRows().map { ($0.0, $0.1) })
+    }
+
+    /// Picks up `title` in the space on show and holds it on `space`'s dot until the dot's own 0.45 second switch
+    /// runs. The caller lets go, or carries on into the Tabs section the switch brought in.
+    private func dragToDotAndSwitch(_ title: String, to space: UUID,
+                                    in controller: BrowserWindowController) async throws -> TouchCarry {
+        let dot = try #require(controller.sidebar.dot(for: space))
+        // The dot is in this window, so the finger takes its point there: a screen point here goes stale when the
+        // window is moved, as a window manager does.
+        let point = dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil)
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        #expect(controller.sidebar.list.debugBeginDrag("tab:\(title)"), "the row starts its drag")
+        finger.move(to: point)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(controller.tabManager.currentSpaceID == space, "the dot switches after its delay")
+        return finger
+    }
+
+    /// The end of the Tabs section as it shows now: below the last tab row, where the drop line sits after it. The
+    /// finger takes a window point: a screen point here goes stale when a window manager moves the window.
+    private func endOfTabsPoint(in controller: BrowserWindowController) throws -> NSPoint {
+        let window = try #require(controller.window)
+        let tabs = rows(controller.sidebar.list).filter { $0.key.hasPrefix("tab:") }
+        let last = try #require(tabs.max { $0.value.maxY < $1.value.maxY }?.value)
+        return NSPoint(x: last.midX, y: window.frame.height - (last.maxY + 8))
+    }
+
+    /// A run dropped at the end of the Tabs section after the dot already switched the space keeps its hierarchy and
+    /// its source order, exactly as a drop into another window or a release on the dot before the switch.
+    @Test func aNestedRunDroppedAfterTheDotSwitchedTheSpaceKeepsItsHierarchy() async throws {
+        try await withLibraryAsync {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Nested run after dot").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            let parent = tab("J", in: personal, of: manager)
+            let child = tab("T1", in: personal, of: manager)
+            let grandchild = tab("T2", in: personal, of: manager)
+            let sibling = tab("S", in: personal, of: manager)
+            let targetOne = tab("Target One", in: other, of: manager)
+            let targetTwo = tab("Target Two", in: other, of: manager)
+            nest(child, under: parent, in: personal, of: manager)
+            nest(grandchild, under: child, in: personal, of: manager)
+            show(controller)
+            let finger = try await dragToDotAndSwitch("J", to: other, in: controller)
+            defer { finger.cancel() }
+            controller.sidebar.list.reload(animated: false)
+            controller.sidebar.list.layoutSubtreeIfNeeded()
+            let point = try endOfTabsPoint(in: controller)
+            finger.move(to: point)
+            finger.release(at: point)
+            #expect(manager.tabs(in: personal).map(\.id) == [sibling.id], "the whole run leaves")
+            let moved = manager.tabs(in: other)
+            #expect(moved.map(\.id) == [targetOne.id, targetTwo.id, parent.id, child.id, grandchild.id],
+                    "the run lands last, in order, actual \(moved.map(\.displayTitle))")
+            #expect(manager.tab(with: parent.id)?.parentID == nil)
+            #expect(manager.tab(with: child.id)?.parentID == parent.id, "the child keeps its parent")
+            #expect(manager.tab(with: grandchild.id)?.parentID == child.id, "the grandchild keeps its parent")
+        }
+    }
+
+    @Test func aGrandchildSurvivesTheDotSwitchDrop() async throws {
+        try await withLibraryAsync {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Grandchild after dot").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            let parent = tab("Parent", in: personal, of: manager)
+            let child = tab("Child", in: personal, of: manager)
+            let grandchild = tab("Grandchild", in: personal, of: manager)
+            let target = tab("Target", in: other, of: manager)
+            nest(child, under: parent, in: personal, of: manager)
+            nest(grandchild, under: child, in: personal, of: manager)
+            show(controller)
+            let finger = try await dragToDotAndSwitch("Parent", to: other, in: controller)
+            defer { finger.cancel() }
+            controller.sidebar.list.reload(animated: false)
+            controller.sidebar.list.layoutSubtreeIfNeeded()
+            let point = try endOfTabsPoint(in: controller)
+            finger.move(to: point)
+            finger.release(at: point)
+            let moved = manager.tabs(in: other)
+            #expect(moved.map(\.id) == [target.id, parent.id, child.id, grandchild.id],
+                    "actual \(moved.map(\.displayTitle))")
+            #expect(manager.tab(with: grandchild.id)?.parentID == child.id, "the grandchild stays under its parent")
+            #expect(manager.tab(with: child.id)?.parentID == parent.id)
+        }
+    }
+
+    @Test func undoAfterADotSwitchDropRestoresEveryParentAndTheSourceOrder() async throws {
+        try await withLibraryAsync {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Undo after dot").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            let parent = tab("Undo J", in: personal, of: manager)
+            let child = tab("Undo T1", in: personal, of: manager)
+            let grandchild = tab("Undo T2", in: personal, of: manager)
+            let sibling = tab("Undo S", in: personal, of: manager)
+            let target = tab("Undo Target", in: other, of: manager)
+            nest(child, under: parent, in: personal, of: manager)
+            nest(grandchild, under: child, in: personal, of: manager)
+            show(controller)
+            let finger = try await dragToDotAndSwitch("Undo J", to: other, in: controller)
+            defer { finger.cancel() }
+            controller.sidebar.list.reload(animated: false)
+            controller.sidebar.list.layoutSubtreeIfNeeded()
+            let point = try endOfTabsPoint(in: controller)
+            finger.move(to: point)
+            finger.release(at: point)
+            #expect(manager.tabs(in: other).map(\.id) == [target.id, parent.id, child.id, grandchild.id],
+                    "actual \(manager.tabs(in: other).map(\.displayTitle))")
+            controller.sidebarUndo.undo()
+            #expect(manager.tabs(in: personal).map(\.id) == [parent.id, child.id, grandchild.id, sibling.id],
+                    "actual \(manager.tabs(in: personal).map(\.displayTitle))")
+            #expect(manager.tabs(in: other).map(\.id) == [target.id])
+            #expect(manager.tab(with: parent.id)?.parentID == nil)
+            #expect(manager.tab(with: child.id)?.parentID == parent.id)
+            #expect(manager.tab(with: grandchild.id)?.parentID == child.id)
+        }
+    }
+
+    @Test func aPlainTabDroppedAfterTheDotSwitchStillLandsAtTheTop() async throws {
+        try await withLibraryAsync {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Plain after dot").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            let plain = tab("Plain", in: personal, of: manager)
+            let staying = tab("Staying", in: personal, of: manager)
+            let target = tab("Target", in: other, of: manager)
+            show(controller)
+            let finger = try await dragToDotAndSwitch("Plain", to: other, in: controller)
+            defer { finger.cancel() }
+            // Let go on the dot after the switch, as the step before did.
+            let dot = try #require(controller.sidebar.dot(for: other))
+            let point = dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil)
+            finger.release(at: point)
+            #expect(manager.tabs(in: other).map(\.id) == [plain.id, target.id],
+                    "actual \(manager.tabs(in: other).map(\.displayTitle))")
+            #expect(plain.parentID == nil)
+            #expect(manager.tabs(in: personal).map(\.id) == [staying.id])
+        }
+    }
+
+    /// A picked nested run let go on a closed group's row after the dot switched the space: it lands inside, last,
+    /// with every parent, and the group stays closed. One undo puts the run and the group back.
+    @Test func aNestedRunDroppedOnAGroupByTheDotLandsInside() async throws {
+        try await withLibraryAsync {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Dot group run target").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            let parent = tab("J", in: personal, of: manager)
+            let child = tab("T1", in: personal, of: manager)
+            let grandchild = tab("T2", in: personal, of: manager)
+            let sibling = tab("S", in: personal, of: manager)
+            nest(child, under: parent, in: personal, of: manager)
+            nest(grandchild, under: child, in: personal, of: manager)
+            let group = try targetGroup(in: other, of: manager, open: false)
+            let before = manager.tabs(inGroup: group).map(\.id)
+            show(controller)
+            controller.sidebar.list.mark(pages: [parent, child, grandchild])
+            let finger = try await dragToDotAndSwitch("J", to: other, in: controller)
+            defer { finger.cancel() }
+            controller.sidebar.list.refreshDuringDrag()
+            controller.sidebar.list.layoutSubtreeIfNeeded()
+            let point = try middleOfGroup(group, in: controller)
+            finger.move(to: point)
+            finger.release(at: point)
+
+            expectNestedRunInside(group, after: before, run: (parent, child, grandchild), open: false, of: manager)
+            #expect(manager.tabs(in: personal).map(\.id) == [sibling.id], "the whole run leaves Personal")
+
+            controller.sidebarUndo.undo()
+            #expect(manager.tabs(in: personal).map(\.id) == [parent.id, child.id, grandchild.id, sibling.id],
+                    "actual \(manager.tabs(in: personal).map(\.displayTitle))")
+            #expect(manager.tab(with: child.id)?.parentID == parent.id)
+            #expect(manager.tab(with: grandchild.id)?.parentID == child.id)
+            #expect(manager.tabs(inGroup: group).map(\.id) == before)
+            #expect(manager.group(group)?.isOpen == false)
+        }
+    }
+
+    /// The same run after a space swipe changed the window: it lands last in the open group, which stays open, and
+    /// one undo takes it back.
+    @Test func aNestedRunDroppedOnAGroupByTheSwipeLandsInside() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Swipe group run target").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            let parent = tab("J", in: personal, of: manager)
+            let child = tab("T1", in: personal, of: manager)
+            let grandchild = tab("T2", in: personal, of: manager)
+            let sibling = tab("S", in: personal, of: manager)
+            nest(child, under: parent, in: personal, of: manager)
+            nest(grandchild, under: child, in: personal, of: manager)
+            let group = try targetGroup(in: other, of: manager, open: true)
+            let before = manager.tabs(inGroup: group).map(\.id)
+            show(controller)
+            controller.sidebar.list.mark(pages: [parent, child, grandchild])
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(controller.sidebar.list.debugBeginDrag("tab:J"), "the row starts its drag")
+            // The swipe switches the space under the drag, as the trackpad does.
+            #expect(controller.sidebar.onSwipeSpace?(1) == true, "the swipe changes the space")
+            #expect(manager.currentSpaceID == other)
+            // The swiped-in list is the one the line reads.
+            show(controller)
+            controller.sidebar.list.refreshDuringDrag()
+            let point = try middleOfGroup(group, in: controller)
+            finger.move(to: point)
+            finger.release(at: point)
+
+            expectNestedRunInside(group, after: before, run: (parent, child, grandchild), open: true, of: manager)
+            #expect(manager.tabs(in: personal).map(\.id) == [sibling.id], "the whole run leaves Personal")
+
+            controller.sidebarUndo.undo()
+            #expect(manager.tabs(in: personal).map(\.id) == [parent.id, child.id, grandchild.id, sibling.id],
+                    "actual \(manager.tabs(in: personal).map(\.displayTitle))")
+            #expect(manager.tab(with: child.id)?.parentID == parent.id)
+            #expect(manager.tab(with: grandchild.id)?.parentID == child.id)
+            #expect(manager.tabs(inGroup: group).map(\.id) == before)
+            #expect(manager.group(group)?.isOpen == true)
+        }
+    }
+
+    /// A parent and its last child picked, moved by the dot: only those two go, and the rest stay one level up.
+    @Test func aPickedSubsetMovesOnlyThePickedTabsByTheDot() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Picked subset dot").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            let parent = tab("Parent", in: personal, of: manager)
+            let first = tab("First", in: personal, of: manager)
+            let second = tab("Second", in: personal, of: manager)
+            let last = tab("Last", in: personal, of: manager)
+            first.parentID = parent.id
+            second.parentID = parent.id
+            last.parentID = parent.id
+            manager.structureChanged()
+            show(controller)
+            controller.sidebar.list.mark(pages: [parent, last])
+            let finger = try dropOnDot("Parent", to: other, in: controller)
+            defer { finger.cancel() }
+            #expect(manager.tabs(in: other).map(\.id) == [parent.id, last.id],
+                    "actual \(manager.tabs(in: other).map(\.displayTitle))")
+            #expect(manager.tab(with: last.id)?.parentID == parent.id, "the picked child keeps its parent")
+            #expect(manager.tabs(in: personal).map(\.id) == [first.id, second.id],
+                    "actual \(manager.tabs(in: personal).map(\.displayTitle))")
+            #expect(manager.tab(with: first.id)?.parentID == nil, "left behind, one level up")
+            #expect(manager.tab(with: second.id)?.parentID == nil, "left behind, one level up")
         }
     }
 }

@@ -123412,7 +123412,6 @@
     },
     "Move Zigzag to Applications?" : {
       "comment" : "Title of the sheet offering to move the app into the Applications folder.",
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -123911,7 +123910,6 @@
     },
     "Move to Applications" : {
       "comment" : "Button of the sheet offering to move the app into the Applications folder.",
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -207977,7 +207975,6 @@
     },
     "Zigzag is running from the disk image or a download, where it can’t update itself. In Applications, updates install on their own." : {
       "comment" : "Message of the sheet offering to move the app into the Applications folder.",
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {

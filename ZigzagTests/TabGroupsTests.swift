@@ -565,6 +565,218 @@ struct TabGroupRulesTests {
             #expect(manager.currentSpaceID == space)
         }
     }
+
+    /// A window over a manager of its own, every tab's page running, the library put back afterwards.
+    private func inLoadedWindow(_ titles: [String], _ body: (BrowserWindowController, [Tab]) throws -> Void) rethrows {
+        try inWindow(titles) { controller, tabs in
+            tabs.forEach { _ = $0.ensureWebView() }
+            try body(controller, tabs)
+        }
+    }
+
+    /// A window over a group of three tabs, the group's middle one shown and its page running.
+    private func inGroupedWindow(_ body: (BrowserWindowController, [Tab], UUID) throws -> Void) rethrows {
+        try inLoadedWindow(["0", "1", "2"]) { controller, tabs in
+            controller.tabManager.select(tabs[1])
+            let group = try #require(controller.tabManager.makeGroup(with: [tabs[1]], name: "G"))
+            try body(controller, tabs, group)
+        }
+    }
+
+    /// The × on a tab's row, as a click presses it.
+    private func pressClose(_ tab: Tab, in controller: BrowserWindowController) throws {
+        let list = controller.sidebar.list
+        list.reload(animated: false)
+        list.layoutSubtreeIfNeeded()
+        let row = try #require(list.row(for: tab) as? TabRowView)
+        row.isHovered = true
+        row.layoutSubtreeIfNeeded()
+        #expect(!row.closeButton.isHidden)
+        let event = try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0,
+                                                    windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
+        row.closeButton.onClick?(event)
+    }
+
+    /// A tab in a group closes in one step: its row goes and the tab below takes the selection.
+    @Test func aGroupedTabClosesInOneStep() throws {
+        try inLoadedWindow(["0", "1", "2"]) { controller, tabs in
+            let manager = controller.tabManager
+            let group = try #require(manager.makeGroup(with: tabs, name: "G"))
+            manager.select(tabs[1])
+            controller.closeWithUndo(tabs[1])
+            #expect(tabs[1].isClosed)
+            #expect(!manager.tabs(in: space).contains { $0 === tabs[1] })
+            #expect(manager.tabs(inGroup: group).map(\.id) == [tabs[0].id, tabs[2].id])
+            #expect(manager.closedTabRecords.count == 1)
+            #expect(manager.selectedTab === tabs[2])
+        }
+    }
+
+    /// Its page is let go in that one close.
+    @Test func aGroupedTabUnloadsOnTheFirstClose() throws {
+        try inGroupedWindow { controller, tabs, group in
+            let manager = controller.tabManager
+            controller.closeWithUndo(tabs[1])
+            #expect(tabs[1].isClosed)
+            #expect(!tabs[1].isLoaded)
+            #expect(!manager.tabs(in: space).contains { $0 === tabs[1] })
+            #expect(manager.tabs(inGroup: group).isEmpty)
+            #expect(manager.closedTabRecords.count == 1)
+        }
+    }
+
+    /// The row's × closes a grouped tab in one step, as ⌘W does.
+    @Test func theRowsCrossButtonClosesAGroupedTabInOneStep() throws {
+        try inGroupedWindow { controller, tabs, group in
+            let manager = controller.tabManager
+            try pressClose(tabs[1], in: controller)
+            #expect(tabs[1].isClosed)
+            #expect(!manager.tabs(in: space).contains { $0 === tabs[1] })
+            #expect(manager.tabs(inGroup: group).isEmpty)
+            #expect(manager.closedTabRecords.count == 1)
+            #expect(manager.selectedTab === tabs[2])
+        }
+    }
+
+    /// Close Tab, from the tab's own menu, closes a grouped tab in one step too.
+    @Test func closeTabOnAGroupedTabClosesInOneStep() throws {
+        try inGroupedWindow { controller, tabs, group in
+            let manager = controller.tabManager
+            controller.closeTab(nil)
+            #expect(tabs[1].isClosed)
+            #expect(!manager.tabs(in: space).contains { $0 === tabs[1] })
+            #expect(manager.tabs(inGroup: group).isEmpty)
+            #expect(manager.closedTabRecords.count == 1)
+            #expect(manager.selectedTab === tabs[2])
+        }
+    }
+
+    /// ⌘Z puts a closed grouped tab back in its group, in its place.
+    @Test func undoRestoresAGroupedTabInItsGroup() throws {
+        try inLoadedWindow(["0", "1", "2"]) { controller, tabs in
+            let manager = controller.tabManager
+            let group = try #require(manager.makeGroup(with: tabs, name: "G"))
+            manager.select(tabs[1])
+            controller.closeWithUndo(tabs[1])
+            #expect(manager.tabs(inGroup: group).count == 2)
+            controller.sidebarUndo.undo()
+            let back = try #require(manager.tabs(inGroup: group).first { $0.displayTitle == "1" })
+            #expect(back.groupID == group)
+            #expect(manager.tabs(inGroup: group).map(\.id) == [tabs[0].id, back.id, tabs[2].id])
+            #expect(manager.selectedTab === back)
+        }
+    }
+
+    /// A grouped tab that is also half a split hands the selection to its other half, as it did before.
+    @Test func aSplitHalfStillHandsTheSelectionToItsOtherHalf() throws {
+        try inLoadedWindow(["0", "1", "2"]) { controller, tabs in
+            let manager = controller.tabManager
+            _ = manager.makeGroup(with: [tabs[1], tabs[2]], name: "G")
+            manager.makeSplit(tabs[1], with: tabs[2])
+            manager.select(tabs[1])
+            controller.closeWithUndo(tabs[1])
+            #expect(tabs[1].isClosed)
+            #expect(manager.split(for: tabs[1]) == nil)
+            #expect(manager.selectedTab === tabs[2])
+        }
+    }
+
+    /// A grouped tab that has nowhere else to go closes in one step too.
+    @Test func aGroupedTabWithNowhereToGoStillCloses() throws {
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let only = Tab(url: nil, title: "Only", spaceID: space)
+        manager.adopt([only], in: space)
+        manager.select(only)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        defer { controller.window?.close() }
+        _ = only.ensureWebView()
+        let group = try #require(manager.makeGroup(with: [only], name: "G"))
+        controller.closeWithUndo(only)
+        #expect(only.isClosed)
+        #expect(!manager.tabs(in: space).contains { $0 === only })
+        #expect(manager.closedTabRecords.count == 1)
+        #expect(manager.tabs(inGroup: group).isEmpty)
+    }
+
+    /// A closed tab is gone after a move, never left behind as an unloaded row.
+    @Test func aClosedTabIsGoneAfterOneMove() throws {
+        try inGroupedWindow { controller, tabs, group in
+            let manager = controller.tabManager
+            controller.closeWithUndo(tabs[1])
+            manager.move(tabs[2], to: 0)
+            #expect(!manager.tabs(in: space).contains { $0 === tabs[1] })
+            #expect(!manager.tabs(inGroup: group).contains { $0 === tabs[1] })
+            #expect(manager.tabs(in: space).allSatisfy { $0.isLoaded })
+        }
+    }
+
+    /// A tab of no group and under nothing closes in one step, as ever, with its undo.
+    @Test func aFreeTabStillClosesOnceWithUndo() throws {
+        try inLoadedWindow(["0", "1"]) { controller, tabs in
+            let manager = controller.tabManager
+            manager.select(tabs[1])
+            controller.closeWithUndo(tabs[1])
+            #expect(tabs[1].isClosed)
+            #expect(!manager.tabs(in: space).contains { $0 === tabs[1] })
+            #expect(manager.closedTabRecords.count == 1)
+            #expect(controller.sidebarUndo.canUndo)
+            controller.sidebarUndo.undo()
+            #expect(manager.tabs(in: space).contains { $0.displayTitle == "1" })
+        }
+    }
+
+    /// A pinned page still unloads in one close and keeps its row.
+    @Test func aPinnedPageStillClosesOnce() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        try inLoadedWindow(["Tab"]) { controller, tabs in
+            let manager = controller.tabManager
+            let mark = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/close/grouped-pin")!,
+                                                               title: "Pinned", to: space))
+            manager.openBookmark(mark)
+            let page = try #require(manager.bookmarkTab(for: mark.id))
+            controller.closeWithUndo(page)
+            #expect(page.isClosed)
+            #expect(manager.bookmarkTab(for: mark.id) == nil)
+            #expect(Library.shared.bookmark(mark.id) != nil)
+            #expect(manager.tabs(in: space).map(\.id) == [tabs[0].id])
+            #expect(manager.closedTabRecords.count == 1)
+        }
+    }
+
+    /// A favorite still unloads in one close and keeps its tile.
+    @Test func aFavoriteStillClosesOnce() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        try inLoadedWindow(["Tab"]) { controller, tabs in
+            let manager = controller.tabManager
+            let mark = Library.shared.addFavorite(url: URL(string: "http://127.0.0.1:9/close/grouped-favorite")!, title: "Favorite",
+                                                  in: Library.shared.profileID(ofSpace: space))
+            manager.openBookmark(mark)
+            let page = try #require(manager.bookmarkTab(for: mark.id))
+            controller.closeWithUndo(page)
+            #expect(page.isClosed)
+            #expect(manager.bookmarkTab(for: mark.id) == nil)
+            #expect(Library.shared.bookmark(mark.id) != nil)
+            #expect(manager.tabs(in: space).map(\.id) == [tabs[0].id])
+            #expect(manager.closedTabRecords.count == 1)
+        }
+    }
+
+    /// Closing several of a group's tabs removes them all, as one undo, with nothing left staged.
+    @Test func closingManyGroupedTabsStillRemovesThemTogether() throws {
+        try inLoadedWindow(["0", "1", "2", "3"]) { controller, tabs in
+            let manager = controller.tabManager
+            let group = try #require(manager.makeGroup(with: [tabs[1], tabs[2], tabs[3]], name: "G"))
+            controller.closeManyWithUndo([tabs[1], tabs[2], tabs[3]])
+            #expect(manager.tabs(in: space).map(\.id) == [tabs[0].id])
+            #expect(tabs[1...].allSatisfy { $0.isClosed })
+            #expect(manager.closedTabRecords.count == 3)
+            controller.sidebarUndo.undo()
+            #expect(manager.tabs(inGroup: group).count == 3)
+        }
+    }
 }
 
 /// ⇧⌘T brings back the latest closed tab or window across the app (#411), never a private tab into an everyday window.

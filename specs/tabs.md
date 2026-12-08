@@ -25,6 +25,27 @@
   Test: ShutFolderClosedPinTests.aClosedPageStaysUnderItsShutFolderUntilYouLeaveTheSpace
   Test: EverydayFlowsTests.aClosedPinnedTabStaysWhereItShows
   Test: EverydayFlowsTests.aClosedFavoriteStaysInFavorites
+- ⌘W, the row's ×, or Close Tab on a tab in a group or under another tab → it closes in one step, as any tab does, and the normal close selection picks the next tab. ⌘Z brings it back in its group or under its parent.
+  Test: TabCloseSelectionTests.aGroupedTabClosesInOneStep
+  Test: TabCloseSelectionTests.aGroupedTabUnloadsOnTheFirstClose
+  Test: TabCloseSelectionTests.theRowsCrossButtonClosesAGroupedTabInOneStep
+  Test: TabCloseSelectionTests.closeTabOnAGroupedTabClosesInOneStep
+  Test: TabCloseSelectionTests.aGroupedTabWithNowhereToGoStillCloses
+  Test: TabCloseSelectionTests.undoRestoresAGroupedTabInItsGroup
+  Test: NestedTabRowsTests.aNestedTabClosesInOneStep
+  Test: NestedTabRowsTests.aNestedTabUnloadsOnTheFirstClose
+  Test: NestedTabRowsTests.theRowsCrossButtonClosesANestedTabInOneStep
+  Test: NestedTabRowsTests.undoRestoresANestedTabUnderItsParent
+- A grouped or nested tab that is also half a split hands the selection to its other half, as it did before.
+  Test: TabCloseSelectionTests.aSplitHalfStillHandsTheSelectionToItsOtherHalf
+- A tab kept awake by sound or text you typed still closes in one step.
+  Test: UnloadedTabTests.aGroupedTabKeptAwakeBySoundStillClosesInOneStep
+- A free tab, a pinned page and a favorite also close in one step. Closing several at once removes them all, as one undo.
+  Test: TabCloseSelectionTests.aFreeTabStillClosesOnceWithUndo
+  Test: TabCloseSelectionTests.aPinnedPageStillClosesOnce
+  Test: TabCloseSelectionTests.aFavoriteStillClosesOnce
+  Test: TabCloseSelectionTests.closingManyGroupedTabsStillRemovesThemTogether
+  Test: TabCloseSelectionTests.aClosedTabIsGoneAfterOneMove
 - ⌘W on the last tab of a space → the space's most recent page, else the space shows empty.
   Test: TabCloseSelectionTests.closingTheLastTabGoesToTheSpacesRecentPageElseEmpty
   Test: EverydayFlowsTests.closingTheLastTabOfASpace
@@ -206,6 +227,10 @@
   Test: BookmarksBarTests.aRowCarriedOverTheBarAndBackChangesNothing
 - Drag a tab right in its own place → the line shows set in, right under the row above.
   Test: NestedTabRowsTests.draggedRightTheLineSetsInRightUnderTheRowAbove
+- Just below the last row inside an open folder → moving the pointer a full step right from where the tab was picked up sets the line one level in, so the tab becomes the folder's last child. Short of that step it lands after the folder.
+  Test: TabDropTests.theLastChildOfAnOpenFolderPicksInsideOrAfterIt
+- Just below a row with no children → moving the pointer a full step right from where the row was picked up sets the line one level in, so the tab becomes that row's first child. Short of that step it lands after the row.
+  Test: TabDropTests.aRowWithNoChildrenPicksAFirstChildOrSibling
 - While a row, a card or a picked set is carried, the carried copy's top sits at the pointer and its left edge sits a fixed distance to the right, so the insertion line's indent shows at every level and the card stays on screen. The copy may cover the rest of the line. The offset is set when the copy is picked up and does not change, so the copy moves at the pointer's step. The line's place, level and target do not change.
   Test: SidebarCardDragTests.theCardTopSitsAtTheCursor
   Test: SidebarCardDragTests.theLineLeftEdgeShowsAtEveryLevel
@@ -222,15 +247,25 @@
   Test: NestedPinTests.aNestedTabFromAnotherWindowTakesItsChildrenToPinned
   Test: NestedPinTests.undoAfterPinningANestedTabRestoresItsChildrenUnderIt
 - Drag a tab with tabs nested under it to another space's dot in the same window → the tab and every tab under it, at any depth, move there in the same order and nesting, as they do into another window. A plain drag takes the dragged tab's whole run, once. A pick the user built moves only the marked tabs, plus the run a folded picked tab hides. One ⌘Z puts them back in the source space with their parents.
+  Test: NestedRunSpaceDotTests.aNestedTabMovesWithItsWholeHierarchyToAnotherSpaceByTheDot
+  Test: NestedRunSpaceDotTests.pickedNestedTabsMoveWithEveryHierarchyToAnotherSpaceByTheDot
+  Test: NestedRunSpaceDotTests.undoAfterADotMoveRestoresEveryParentAndTheSourceOrder
 - Move to Space on a tab with tabs under it → it goes by the drag's own path, keeping every parent among the moved tabs. A single nested tab goes to the top, as a drag does; a picked set keeps its order at the end. One ⌘Z puts it back in the source space.
   Test: CardSetDragTests.rightClickMoveToSpaceKeepsANestedRun
 - Drag a nested run into the Tabs section after the space dot has already switched the window → the run keeps every parent and the source order, exactly as a drop into another window or onto the dot before the switch. It lands at the line's place, and one ⌘Z puts it back in the source space.
+  Test: NestedRunSpaceDotTests.aNestedRunDroppedAfterTheDotSwitchedTheSpaceKeepsItsHierarchy
+  Test: NestedRunSpaceDotTests.aGrandchildSurvivesTheDotSwitchDrop
+  Test: NestedRunSpaceDotTests.undoAfterADotSwitchDropRestoresEveryParentAndTheSourceOrder
 - Drag a nested run onto a tab group from another window, by another space's dot after its switch, or by a space swipe → the run joins the group as its last member and keeps every parent and its order. The group's row middle lands it last.
   Test: TabGroupCrossWindowTests.aNestedRunDroppedOnAClosedGroupFromAnotherWindowLandsInside
   Test: TabGroupCrossWindowTests.aNestedRunDroppedOnAnOpenGroupFromAnotherWindowLandsInside
+  Test: NestedRunSpaceDotTests.aNestedRunDroppedOnAGroupByTheDotLandsInside
+  Test: NestedRunSpaceDotTests.aNestedRunDroppedOnAGroupByTheSwipeLandsInside
 - A group that takes a nested run → it stays open if it was open and closed if it was closed. One ⌘Z puts the run back and leaves the group as it was.
   Test: TabGroupCrossWindowTests.undoAfterANestedRunLandsInAGroupRestoresTheSourceAndTheGroup
 - Drag a plain tab to another space's dot → it lands at the top of that space's tabs, as before. The same after the dot's switch.
+  Test: NestedRunSpaceDotTests.aPlainTabMovedByTheDotStillLandsAtTheTop
+  Test: NestedRunSpaceDotTests.aPlainTabDroppedAfterTheDotSwitchStillLandsAtTheTop
 - ⌘-click a nested tab → the tab and every tab under it that shows are picked. ⌘-click one of them again → only that row leaves the pick, and the run above it stays picked. ⇧-click picks the range it always did and takes no tabs under it. ⇧-click the marked run again clears it from either end, the children in the range with it, and ⌘⇧-click keeps adding the range.
   Test: NestedPickingTests.commandClickingANestedParentPicksItsVisibleChildren
   Test: NestedPickingTests.commandClickingANestedParentDrawsAMarkOnEveryChild
@@ -265,6 +300,7 @@
   Test: NestedTabsTests.anUnpickedNestedChildStaysBehindOneLevelUpAcrossSpaces
   Test: NestedTabsTests.theDragBadgeAndTheMovedTabsAgreeForASubset
   Test: NestedTabsTests.undoAfterASubsetCrossesSpacesRestoresTheSourceTree
+  Test: NestedRunSpaceDotTests.aPickedSubsetMovesOnlyThePickedTabsByTheDot
 
 ## Switching
 - Go to a tab whose picture is of its page as it shows (the same size and address, the same light or dark, taken in the last day) → the picture is in the page's place at once, exactly where the page is, and the page takes over the moment it has drawn; the switch never waits on the page.
@@ -615,8 +651,9 @@
   Test: EverydayFlowsTests.aPressOnEmptySidebarSpaceLetsGoOfPickedRows
 - Esc while the picked rows hold the keys → they let go.
   Test: SidebarDeleteKeyTests.escLetsGoOfPickedRows
-- A plain click on a row with rows picked → they let go, and that row's page is selected and shown.
-  Test: EverydayFlowsTests.aPlainClickOnARowGoesToJustThatOne
+- A plain click on a row outside the pick → the rest let go, and that row's page is selected and shown. A plain click on a row in the pick → it opens and the pick stays, so a picked page can be shown before the set moves.
+  Test: EverydayFlowsTests.aPlainClickOnARowOutsideThePickGoesToJustThatOne
+  Test: EverydayFlowsTests.aPlainClickOnAPickedRowKeepsThePick
 - Switching spaces → the picked rows let go.
   Test: EverydayFlowsTests.switchingSpacesLetsGoOfPickedRows
 ## Between windows

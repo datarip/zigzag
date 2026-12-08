@@ -76,10 +76,8 @@ struct SidebarPostTestFixTests {
         #expect(drop.place == .gap(above: i, below: .tab(try tree.tabID("k")), depth: 1))
         #expect(drop.index == 3)
         #expect(drop.folder == nil)
-        // The landing reads the group the line showed: not a second reading of the pointer at release.
-        let landing = snapshot.landing(for: drop)
-        #expect(landing.group == groupID)
-        #expect(landing.parent == nil)
+        // The group is the one the line showed, not a second reading of the pointer at release.
+        #expect(drop.group == groupID)
     }
 
     /// k dropped in the same place lands after i, not above j.
@@ -263,7 +261,7 @@ struct SidebarPostTestFixTests {
         #expect(line.depth == 1)
     }
 
-    /// New Folder dragged below E at the left edge lands after Work; past half a step it lands inside Work as its
+    /// New Folder dragged below E at the left edge lands after Work; a step right it lands inside Work as its
     /// last child. Both are the row's level, and the line follows each.
     @Test func belowTheLastPageOfAFolderPicksAfterItOrInsideIt() throws {
         let tree = folderLevels()
@@ -683,8 +681,8 @@ struct SidebarPostTestFixTests {
 }
 
 extension SidebarPostTestFixTests {
-    /// At the gap below Docs' block, sliding right past half a step goes inside Docs, after its last child Old.
-    @Test func belowTheDocsBlockPastHalfAStepGoesInsideDocs() throws {
+    /// At the gap below Docs' block, sliding right a step goes inside Docs, after its last child Old.
+    @Test func belowTheDocsBlockAStepInGoesInsideDocs() throws {
         let tree = folderLevels()
         let e = SidebarItem.bookmark(try tree.pageID("E"))
         let old = SidebarItem.folder(try tree.folderID("Old"))
@@ -703,8 +701,8 @@ extension SidebarPostTestFixTests {
 }
 
 extension SidebarPostTestFixTests {
-    /// At the gap below the shut Old, sliding right goes inside Old, above its first child.
-    @Test func belowOldPastHalfAStepGoesInsideOld() throws {
+    /// At the gap below the shut Old, sliding right a step goes inside Old, above its first child.
+    @Test func belowOldAStepInGoesInsideOld() throws {
         let tree = folderLevels()
         let e = SidebarItem.bookmark(try tree.pageID("E"))
         let old = SidebarItem.folder(try tree.folderID("Old"))

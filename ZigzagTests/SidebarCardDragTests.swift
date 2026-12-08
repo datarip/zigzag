@@ -310,6 +310,11 @@ extension SidebarCardDragTests {
 }
 
 extension SidebarCardDragTests {
+    /// A favorite let go on a tab's right line in another window nests under that tab, where the line showed, not at
+    /// the tab's own level.
+}
+
+extension SidebarCardDragTests {
     /// With no tab rows in the other window, a pinned tile still goes into the Tabs section, not Pinned.
     @Test func aPinnedTileIntoAnotherWindowsEmptyTabsSectionBecomesATab() throws {
         try withLibrary {
@@ -436,134 +441,6 @@ extension SidebarCardDragTests {
             #expect(abs(line.minX - (docs.minX + SidebarListView.folderIndent)) <= 1, "the short line is one step in")
         }
     }
-
-    // MARK: The line above the carried copy
-
-    /// Three tabs in a window laid out and on screen, with the first selected.
-    private func withFlatTabs(_ body: (BrowserWindowController, [Tab]) throws -> Void) throws {
-        let space = Library.shared.spaces[0].id
-        let before = Library.shared.snapshot
-        let manager = TabManager(spaceID: space)
-        defer { manager.invalidate(); Library.shared.restore(before) }
-        let tabs = (0..<3).map {
-            Tab(url: URL(string: "https://example.com/drop-line/\($0)")!, title: "L\($0)", spaceID: space)
-        }
-        manager.adopt(tabs, in: space)
-        manager.select(tabs[0])
-        let controller = window(manager)
-        defer { controller.window?.close() }
-        controller.window?.orderFront(nil)
-        controller.sidebar.list.reload(animated: false)
-        controller.sidebar.layoutSubtreeIfNeeded()
-        try body(controller, tabs)
-    }
-
-    /// Carries the row named `title` to the gap above or below `anchor`, moved `dx` across. Returns the finger, held.
-    private func hold(_ title: String, above: Bool, of anchor: String, dx: CGFloat = 0,
-                      in controller: BrowserWindowController) throws -> (finger: TouchCarry, point: NSPoint) {
-        let list = controller.sidebar.list
-        let window = try #require(controller.window)
-        let grabbed = try #require(rows(list)["tab:\(title)"])
-        let row = try #require(rows(list)["tab:\(anchor)"])
-        let y = above ? row.minY - 1 : row.maxY + 1
-        let finger = TouchCarry()
-        TouchCarry.starting = finger
-        #expect(list.debugBeginDrag("tab:\(title)"), "the row starts its drag")
-        let point = NSPoint(x: grabbed.midX + dx, y: window.frame.height - y)
-        finger.move(to: point)
-        return (finger, point)
-    }
-
-    /// Carries the row named `title`, moved `dx` across and to the gap under the last tab.
-    private func holdLine(_ title: String, dx: CGFloat = 0,
-                          in controller: BrowserWindowController) throws -> (finger: TouchCarry, point: NSPoint) {
-        try hold(title, above: false, of: "L2", dx: dx, in: controller)
-    }
-
-    /// A top-level line starts at the list's left edge, on screen as in the list.
-    @Test func aTopLevelLineStartsAtTheListsLeftEdge() throws {
-        try withFlatTabs { controller, _ in
-            let list = controller.sidebar.list
-            let window = try #require(controller.window)
-            let held = try holdLine("L0", in: controller)
-            defer { held.finger.cancel() }
-            let inList = try #require(list.debugInsertionLine)
-            #expect(inList.minX == 0, "a top-level line starts at the list's left edge")
-            let line = try #require(list.lineScreenRect)
-            let leftEdge = window.convertPoint(toScreen: list.convert(NSPoint.zero, to: nil)).x
-            #expect(abs(line.minX - leftEdge) <= 1)
-        }
-    }
-
-    /// A line set in a level keeps the list's own indent on screen, whatever the window's origin.
-    @Test func aLineDeeperThanTheListStillShows() throws {
-        try withFlatTabs { controller, _ in
-            let list = controller.sidebar.list
-            let window = try #require(controller.window)
-            let held = try holdLine("L0", dx: SidebarListView.folderIndent, in: controller)
-            defer { held.finger.cancel() }
-            let inList = try #require(list.debugInsertionLine)
-            #expect(inList.minX > 0, "the line is set in a level: \(inList)")
-            let onScreen = window.convertToScreen(list.convert(inList, to: nil))
-            let line = try #require(list.lineScreenRect)
-            #expect(abs(line.minX - onScreen.minX) <= 1)
-        }
-    }
-
-    /// The card's top sits at the cursor from the first frame, before any line shows.
-    @Test func theCardTopSitsAtTheCursor() throws {
-        try withFlatTabs { controller, _ in
-            let list = controller.sidebar.list
-            let window = try #require(controller.window)
-            let row = try #require(rows(list)["tab:L0"])
-            let finger = TouchCarry()
-            TouchCarry.starting = finger
-            #expect(list.debugBeginDrag("tab:L0"), "the row starts its drag")
-            defer { finger.cancel() }
-            let card = try #require(list.debugCarriedCardFrame)
-            let pointer = window.convertPoint(toScreen: NSPoint(x: row.midX, y: window.frame.height - row.midY))
-            #expect(abs(card.maxY - pointer.y) <= 2, "the card's top is at the cursor, card \(card) pointer \(pointer)")
-        }
-    }
-
-    /// The line's left edge shows at the top level and one level in, with the card to its right.
-    @Test func theLineLeftEdgeShowsAtEveryLevel() throws {
-        try withFlatTabs { controller, _ in
-            let list = controller.sidebar.list
-            let top = try holdLine("L0", in: controller)
-            let topLine = try #require(list.lineScreenRect, "the top-level line shows")
-            let topCard = try #require(list.debugCarriedCardFrame)
-            #expect(topCard.minX - topLine.minX >= 40, "top: card \(topCard) line \(topLine)")
-            top.finger.cancel()
-            let nested = try holdLine("L0", dx: SidebarListView.folderIndent, in: controller)
-            defer { nested.finger.cancel() }
-            let nestedLine = try #require(list.lineScreenRect, "the set-in line shows")
-            let nestedCard = try #require(list.debugCarriedCardFrame)
-            #expect(nestedCard.minX - nestedLine.minX >= 40, "nested: card \(nestedCard) line \(nestedLine)")
-        }
-    }
-
-    /// The lead never changes as the line moves, so the card moves at the pointer's own step with no side switch.
-    @Test func theLeadNeverChangesDuringTheDrag() throws {
-        try withFlatTabs { controller, _ in
-            let list = controller.sidebar.list
-            let window = try #require(controller.window)
-            let held = try holdLine("L0", in: controller)
-            defer { held.finger.cancel() }
-            let first = try #require(list.debugLead)
-            let before = try #require(list.debugCarriedCardFrame)
-            let aboveL1 = try #require(rows(list)["tab:L1"])
-            let point = NSPoint(x: aboveL1.midX, y: window.frame.height - (aboveL1.maxY + 1))
-            held.finger.move(to: point)
-            let second = try #require(list.debugLead)
-            #expect(abs(second - first) <= 0.5, "the lead stays put, was \(first) now \(second)")
-            let pointer = window.convertPoint(toScreen: point)
-            let after = try #require(list.debugCarriedCardFrame)
-            let moved = window.convertPoint(toScreen: held.point).y - pointer.y
-            #expect(abs((before.midY - after.midY) - moved) <= 1, "the card moved with the pointer")
-        }
-    }
-
 }
 
 
@@ -1763,8 +1640,8 @@ extension SidebarCardDragTests {
         }
     }
 
-    /// The picked group's badge counts the tabs it carries, not the one row that carries them.
-    @Test func theDragBadgeCountsAPickedGroupsTabs() throws {
+    /// A picked group is one row, like a picked folder, so the badge counts 1, not its tabs.
+    @Test func theDragBadgeCountsAPickedGroupAsOneRow() throws {
         try withLibrary {
             let space = Library.shared.spaces[0].id
             let manager = TabManager(spaceID: space)
@@ -1779,8 +1656,79 @@ extension SidebarCardDragTests {
             TouchCarry.starting = finger
             defer { finger.cancel() }
             #expect(list.debugBeginDrag("group:Reading"))
-            #expect(list.debugDragBadgeTotal() == 2,
-                    "the badge counts the group's tabs, actual \(list.debugDragBadgeTotal() ?? -1)")
+            #expect(list.debugDragBadgeTotal() == 1,
+                    "the group is one picked row, actual \(list.debugDragBadgeTotal() ?? -1)")
+        }
+    }
+
+    /// A plain drag of one tab shows "1" without a ⌘-click.
+    @Test func aPlainDragOfOneTabShowsOne() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            _ = manager.newTab(url: URL(string: "https://example.com/only")!, spaceID: space, select: false, title: "Only")
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            let list = controller.sidebar.list
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("tab:Only"))
+            #expect(list.debugDragBadgeTotal() == 1, "one plain tab is one row, actual \(list.debugDragBadgeTotal() ?? -1)")
+        }
+    }
+
+    /// A plain drag of one pinned row shows "1" without a ⌘-click.
+    @Test func aPlainDragOfOnePinnedRowShowsOne() throws {
+        try withLibrary {
+            let tree = try makeTree()
+            let manager = TabManager(spaceID: tree.space)
+            defer { manager.invalidate() }
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            let list = controller.sidebar.list
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("pin:A"))
+            #expect(list.debugDragBadgeTotal() == 1, "one plain pin is one row, actual \(list.debugDragBadgeTotal() ?? -1)")
+        }
+    }
+
+    /// A plain drag of one folder shows "1" for the folder row, though its pages still travel with it.
+    @Test func aPlainDragOfOneFolderShowsOne() throws {
+        try withLibrary {
+            let tree = try makeTree()
+            let manager = TabManager(spaceID: tree.space)
+            defer { manager.invalidate() }
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            let list = controller.sidebar.list
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("folder:Work"))
+            #expect(list.debugDragBadgeTotal() == 1, "one plain folder is one row, actual \(list.debugDragBadgeTotal() ?? -1)")
+        }
+    }
+
+    /// A plain drag of one tab group shows "1" without a ⌘-click.
+    @Test func aPlainDragOfOneGroupShowsOne() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            _ = try titledGroup(manager, in: space, name: "Reading", open: false)
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            let list = controller.sidebar.list
+            redraw(controller)
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("group:Reading"))
+            #expect(list.debugDragBadgeTotal() == 1, "one plain group is one row, actual \(list.debugDragBadgeTotal() ?? -1)")
         }
     }
 
@@ -1850,25 +1798,8 @@ extension SidebarCardDragTests {
         Dictionary(manager.tabs(in: space).compactMap { tab in tab.parentID.map { (tab.id, $0) } },
                    uniquingKeysWith: { first, _ in first })
     }
-
-    /// One, Two and Three, with Two under One and One and Two in a group.
-    private func titledGroup(_ manager: TabManager, in space: UUID, name: String, open: Bool) throws -> UUID {
-        let titles = ["One", "Two", "Three"]
-        let tabs = titles.map { Tab(url: URL(string: "https://example.com/\($0.lowercased())")!, title: $0, spaceID: space) }
-        manager.adopt(tabs, in: space)
-        let group = try #require(manager.makeGroup(with: [tabs[0], tabs[1]], name: name))
-        manager.move(tabs[1], to: 1, nesting: .under(tabs[0].id))
-        manager.setGroupOpen(group, open)
-        return group
-    }
-
-    /// Draws the spaces and the list, for the window on its current space.
-    private func redraw(_ controller: BrowserWindowController) {
-        controller.sidebar.reloadSpaces(current: controller.tabManager.currentSpaceID)
-        controller.sidebar.list.reload(animated: false)
-        controller.sidebar.layoutSubtreeIfNeeded()
-    }
 }
+
 
 extension SidebarCardDragTests {
     /// A live folder and its pages, newest first, in a space.
@@ -1883,10 +1814,28 @@ extension SidebarCardDragTests {
         return (folder, pages)
     }
 
+    /// One, Two and Three, with Two under One and One and Two in a group.
+    private func titledGroup(_ manager: TabManager, in space: UUID, name: String, open: Bool) throws -> UUID {
+        let titles = ["One", "Two", "Three"]
+        let tabs = titles.map { Tab(url: URL(string: "https://example.com/\($0.lowercased())")!, title: $0, spaceID: space) }
+        manager.adopt(tabs, in: space)
+        let group = try #require(manager.makeGroup(with: [tabs[0], tabs[1]], name: name))
+        manager.move(tabs[1], to: 1, nesting: .under(tabs[0].id))
+        manager.setGroupOpen(group, open)
+        return group
+    }
+
     /// A row's middle as a screen point.
     private func middle(_ name: String, in list: SidebarListView, window: NSWindow) -> NSPoint {
         let frame = rows(list)[name]!
         return window.convertPoint(toScreen: NSPoint(x: frame.midX, y: window.frame.height - frame.midY))
+    }
+
+    /// Draws the spaces and the list, for the window on its current space.
+    private func redraw(_ controller: BrowserWindowController) {
+        controller.sidebar.reloadSpaces(current: controller.tabManager.currentSpaceID)
+        controller.sidebar.list.reload(animated: false)
+        controller.sidebar.layoutSubtreeIfNeeded()
     }
 
     /// A live page let go on a closed group's row after the dot switched the space: it lands inside, last, and the
@@ -1931,6 +1880,251 @@ extension SidebarCardDragTests {
             #expect(manager.tabs(in: other).map(\.id) == tabsBefore)
             #expect(manager.group(group)?.isOpen == false)
             #expect(Library.shared.allBookmarkIDs(inFolder: live.folder.id) == feedBefore)
+        }
+    }
+
+    /// A live page let go above its feed, in the pinned area: it stays the feed's page, so a later unrelated change
+    /// cannot take a pin away that the feed still owns.
+    @Test func aLivePageDroppedInThePinnedAreaKeepsItsFeedPlace() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let live = try liveFolder(in: personal, titles: ["L1", "L2"])
+            let feedBefore = Library.shared.allBookmarkIDs(inFolder: live.folder.id)
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            redraw(controller)
+            let window = try #require(controller.window)
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(controller.sidebar.list.debugBeginDrag("pin:L1"), "the live page starts its drag")
+            let feedPoint = middle("folder:Feed", in: controller.sidebar.list, window: window)
+            let above = NSPoint(x: feedPoint.x, y: feedPoint.y + 44)
+            finger.move(to: above)
+            finger.release(at: above)
+
+            #expect(Library.shared.allBookmarkIDs(inFolder: live.folder.id) == feedBefore,
+                    "the feed keeps its own page, actual \(Library.shared.allBookmarkIDs(inFolder: live.folder.id))")
+            #expect(Library.shared.folderID(containing: live.pages[0].id) == live.folder.id,
+                    "L1 stays in its feed, actual folder \(String(describing: Library.shared.folderID(containing: live.pages[0].id)))")
+            let copy = try #require(Library.shared.bookmarks(in: personal).first {
+                $0.url == live.pages[0].url && $0.id != live.pages[0].id
+            }, "the drop pins a copy")
+            #expect(Library.shared.folderID(containing: copy.id) == nil, "the copy is a pin outside the feed")
+
+            // The user's next change: a tab pinned into a folder. The feed's own change must leave the copy alone.
+            let work = try #require(Library.shared.addFolder(named: "Work", with: [], in: personal))
+            let m = try #require(manager.newTab(url: URL(string: "https://example.com/m")!, spaceID: personal, select: false))
+            let drop = SidebarDrop(section: .bookmarks, index: 0, folder: work.id,
+                                   place: .gap(above: nil, below: nil, depth: 0))
+            controller.listPinTab(m, at: drop, in: personal)
+            #expect(Library.shared.bookmark(copy.id) != nil, "the pinned copy is still there")
+            #expect(Library.shared.pinnedTiles(in: personal, byDefault: true).contains { $0.0.id == copy.id },
+                    "the pinned copy is still a tile")
+        }
+    }
+
+    /// A live page let go after a page of a regular folder lands after that page: the live page stays in its feed,
+    /// so it is not gone from the page line the drop counts on.
+    @Test func aLivePageDroppedAfterAPageLandsAfterIt() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let live = try liveFolder(in: space, titles: ["L1", "L2"])
+            let pages = (1...4).map { i in
+                try! Library.shared.addBookmark(url: URL(string: "https://example.com/reading/\(i)")!,
+                                                title: "R\(i)", to: space)!
+            }
+            let reading = try #require(Library.shared.addFolder(named: "Reading", with: pages.map(\.id), in: space))
+            Library.shared.setFolderOpen(reading.id, true)
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            redraw(controller)
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let r3 = try #require(rows(list)["pin:R3"])
+            let gap = screenPoint(NSPoint(x: r3.midX, y: r3.maxY + 1), in: window)
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("pin:L1"), "the live page starts its drag")
+            finger.move(to: gap)
+            finger.release(at: gap)
+            #expect(list.row(forBookmark: live.pages[0].id)?.alphaValue == 1,
+                    "the feed's own row stays as it was")
+
+            let copy = try #require(Library.shared.bookmarks(in: space).first {
+                $0.url == live.pages[0].url && $0.id != live.pages[0].id
+            }, "the drop pins a copy")
+            let titles = Library.shared.bookmarks(in: space).map(\.title)
+            let at = try #require(Library.shared.bookmarks(in: space).firstIndex { $0.id == copy.id })
+            #expect(at > 0 && titles[at - 1] == "R3", "the copy lands after R3, actual \(titles)")
+            #expect(Library.shared.folderID(containing: copy.id) == reading.id)
+            #expect(Library.shared.allBookmarkIDs(inFolder: live.folder.id).contains(live.pages[0].id),
+                    "the feed keeps its own page")
+        }
+    }
+
+    /// Three picked live pages dropped after R3 pin three copies after R3, in picked order, and the feed keeps
+    /// its own pages. A picked set is not a reason to move the feed's pages.
+    @Test func pickedLivePagesLandAsCopiesAfterTheSeam() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let live = try liveFolder(in: space, titles: ["L1", "L2", "L3"])
+            let before = Library.shared.allBookmarkIDs(inFolder: live.folder.id)
+            let pages = (1...4).map { i in
+                try! Library.shared.addBookmark(url: URL(string: "https://example.com/reading/\(i)")!,
+                                                title: "R\(i)", to: space)!
+            }
+            let reading = try #require(Library.shared.addFolder(named: "Reading", with: pages.map(\.id), in: space))
+            Library.shared.setFolderOpen(reading.id, true)
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            redraw(controller)
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            list.mark(pins: live.pages.map(\.id))
+            #expect(list.marked.count == 3)
+            let r3 = try #require(rows(list)["pin:R3"])
+            let gap = screenPoint(NSPoint(x: r3.midX, y: r3.maxY + 1), in: window)
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("pin:L1"), "the picked live pages start their drag")
+            finger.move(to: gap)
+            finger.release(at: gap)
+
+            #expect(Library.shared.allBookmarkIDs(inFolder: live.folder.id) == before,
+                    "the feed keeps all three of its own pages")
+            let liveIDs = Set(before)
+            let all = Library.shared.bookmarks(in: space)
+            let made = all.filter { page in live.pages.contains { $0.url == page.url } && !liveIDs.contains(page.id) }
+            #expect(made.map(\.title) == ["L1", "L2", "L3"], "three copies, actual \(made.map(\.title))")
+            let titles = all.map(\.title)
+            let r3At = try #require(titles.firstIndex(of: "R3"))
+            #expect(Array(titles[(r3At + 1)...(r3At + 3)]) == ["L1", "L2", "L3"],
+                    "the copies land right after R3, actual \(Array(titles[(r3At + 1)...(min(r3At + 4, titles.count - 1))]))")
+            #expect(made.allSatisfy { Library.shared.folderID(containing: $0.id) == reading.id })
+
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.allBookmarkIDs(inFolder: live.folder.id) == before)
+            let madeIDs = Set(made.map(\.id))
+            #expect(!Library.shared.bookmarks(in: space).contains { madeIDs.contains($0.id) })
+            #expect(list.debugLastReloadAnimated == false, "the all-live picked undo applies in place")
+        }
+    }
+
+    /// Undoing the live page's copy leaves the feed's own row alone: the same view, in the same place, still shown.
+    @Test func undoingALivePageDropLeavesTheFeedRowInPlace() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let live = try liveFolder(in: space, titles: ["L1", "L2"])
+            let pages = (1...4).map { i in
+                try! Library.shared.addBookmark(url: URL(string: "https://example.com/reading/\(i)")!,
+                                                title: "R\(i)", to: space)!
+            }
+            let reading = try #require(Library.shared.addFolder(named: "Reading", with: pages.map(\.id), in: space))
+            Library.shared.setFolderOpen(reading.id, true)
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            redraw(controller)
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let before = Library.shared.allBookmarkIDs(inFolder: live.folder.id)
+            let r3 = try #require(rows(list)["pin:R3"])
+            let gap = screenPoint(NSPoint(x: r3.midX, y: r3.maxY + 1), in: window)
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("pin:L1"), "the live page starts its drag")
+            finger.move(to: gap)
+            finger.release(at: gap)
+            let original = try #require(list.row(forBookmark: live.pages[0].id))
+            let frame = original.frame
+            let onScreen = original.convert(original.bounds, to: nil)
+            let clip = try #require(list.enclosingScrollView?.contentView)
+            let offset = clip.bounds.origin
+            let reloads = list.debugReloads
+            #expect(controller.sidebarUndo.canUndo)
+
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.allBookmarkIDs(inFolder: live.folder.id) == before,
+                    "the feed keeps the same page ids")
+            #expect(list.row(forBookmark: live.pages[0].id) === original,
+                    "the feed's row is the same view")
+            #expect(original.frame == frame, "the feed's row did not move")
+            #expect(original.convert(original.bounds, to: nil) == onScreen, "the feed's row did not move on screen")
+            #expect(clip.bounds.origin == offset, "the list did not scroll")
+            #expect(list.debugReloads - reloads <= 1, "one reload for the undo, actual \(list.debugReloads - reloads)")
+            #expect(original.alphaValue == 1, "the feed's row is still shown")
+            let keys = original.layer?.animationKeys() ?? []
+            #expect(keys.isEmpty, "no animation on the feed's row, actual \(keys)")
+            #expect(list.debugLastReloadAnimated == false, "undo applies in place, without a glide")
+        }
+    }
+
+    /// A regular pinned page's undo is not the live page's: it keeps the list's glide, as it always had.
+    @Test func undoingARegularPinnedMoveKeepsItsGlide() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let a = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/regular/a")!,
+                                                            title: "A", to: space))
+            let c = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/regular/c")!,
+                                                            title: "C", to: space))
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            redraw(controller)
+            let list = controller.sidebar.list
+            let drop = SidebarDrop(section: .bookmarks, index: 0, folder: nil,
+                                   place: .gap(above: nil, below: .bookmark(a.id), depth: 0))
+            _ = controller.listMovePinned(.bookmark(c.id), to: drop, in: space)
+            #expect(controller.sidebarUndo.canUndo)
+
+            controller.sidebarUndo.undo()
+            #expect(list.debugLastReloadAnimated, "a regular pinned undo keeps its glide")
+        }
+    }
+
+    /// A live page let go on a regular folder lands as that folder's last page.
+    @Test func aLivePageDroppedOnAFolderLandsLastInIt() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let live = try liveFolder(in: space, titles: ["L1", "L2"])
+            let pages = (1...4).map { i in
+                try! Library.shared.addBookmark(url: URL(string: "https://example.com/reading/\(i)")!,
+                                                title: "R\(i)", to: space)!
+            }
+            let reading = try #require(Library.shared.addFolder(named: "Reading", with: pages.map(\.id), in: space))
+            Library.shared.setFolderOpen(reading.id, true)
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            redraw(controller)
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let target = middle("folder:Reading", in: list, window: window)
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("pin:L2"), "the live page starts its drag")
+            finger.move(to: target)
+            finger.release(at: target)
+
+            let copy = try #require(Library.shared.bookmarks(in: space).first {
+                $0.url == live.pages[1].url && $0.id != live.pages[1].id
+            }, "the drop pins a copy")
+            let inside = Library.shared.allBookmarkIDs(inFolder: reading.id)
+            #expect(inside.last == copy.id, "the copy is the folder's last page, actual \(inside)")
         }
     }
 
@@ -2128,6 +2322,87 @@ extension SidebarCardDragTests {
             #expect(landed.groupID == f.group, "group \(String(describing: landed.groupID))")
             #expect(f.manager.tabs(inGroup: f.group).map(\.displayTitle) == ["One", "Two", "L1"],
                     "group \(f.manager.tabs(inGroup: f.group).map(\.displayTitle))")
+        }
+    }
+
+    /// A tab carried above a shut group shows the line at the group's own level on both halves of its bottom edge:
+    /// a shut group's gap takes nothing.
+    @Test func aTabHeldAtAShutGroupsBottomEdgeStaysOutsideIt() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let tabs = ["Top", "One", "Two", "J", "T1", "T2"].map {
+                Tab(url: URL(string: "https://example.com/\($0.lowercased())")!, title: $0, spaceID: space)
+            }
+            manager.adopt(tabs, in: space)
+            let group = try #require(manager.makeGroup(with: [tabs[1], tabs[2]], name: "Closed"))
+            manager.setGroupOpen(group, false)
+            manager.move(tabs[4], to: 4, nesting: .under(tabs[3].id))
+            manager.move(tabs[5], to: 5, nesting: .under(tabs[4].id))
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            redraw(controller)
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let groupRow = try #require(rows(list)["group:Closed"])
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("tab:Top"), "Top starts its drag")
+            let bottom = groupRow.maxY + 2
+
+            finger.move(to: screenPoint(NSPoint(x: 2, y: bottom), in: window))
+            #expect(list.debugInsertionLine != nil, "the left line shows")
+            #expect(list.debugDragLine()?.y == 0, "the left line is at the group's level")
+
+            finger.move(to: screenPoint(NSPoint(x: groupRow.width - 40, y: bottom), in: window))
+            #expect(list.debugInsertionLine != nil, "the right line shows")
+            #expect(list.debugDragLine()?.y == 0, "a shut group's bottom line stays at its level")
+        }
+    }
+
+    /// A pinned page from Pinned over a shut group's bottom edge shows the group's level on either side, and lands
+    /// outside the group: a shut group's gap takes nothing.
+    @Test func aPinnedPageHeldAtAShutGroupsBottomEdgeStaysOutsideIt() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let tabs = ["One", "Two", "Three"].map {
+                Tab(url: URL(string: "https://example.com/\($0.lowercased())")!, title: $0, spaceID: space)
+            }
+            manager.adopt(tabs, in: space)
+            let group = try #require(manager.makeGroup(with: [tabs[0], tabs[1]], name: "Closed"))
+            manager.setGroupOpen(group, false)
+            _ = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/pin")!, title: "P1", to: space))
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            redraw(controller)
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let groupRow = try #require(rows(list)["group:Closed"])
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("pin:P1"), "the pinned page starts its drag")
+            let bottom = groupRow.maxY + 2
+
+            finger.move(to: screenPoint(NSPoint(x: groupRow.midX, y: groupRow.midY), in: window))
+            #expect(list.debugInsertionLine == nil, "the row's middle takes the page whole, with no line")
+
+            finger.move(to: screenPoint(NSPoint(x: 2, y: bottom), in: window))
+            #expect(list.debugInsertionLine != nil, "the left line shows")
+            #expect(list.debugDragLine()?.y == 0, "the left line is at the group's level")
+
+            let right = screenPoint(NSPoint(x: groupRow.width - 40, y: bottom), in: window)
+            finger.move(to: right)
+            #expect(list.debugInsertionLine != nil, "the right line shows")
+            #expect(list.debugDragLine()?.y == 0, "a shut group's bottom line stays at its level")
+
+            finger.release(at: right)
+            #expect(manager.tabs(inGroup: group).map(\.displayTitle) == ["One", "Two"],
+                    "it stays outside the group, actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
         }
     }
 
@@ -2366,7 +2641,8 @@ extension SidebarCardDragTests {
             let f = try liveGroup(name: "Reading", open: true)
             defer { f.manager.invalidate(); f.controller.window?.close() }
             let after = try #require(rows(f.list)["tab:Three"])
-            let x = try pickedUpX("L1", in: f.list) - SidebarListView.indent(depth: 1) + 2
+            // One whole step left of the pick-up point: the page is carried out of the folder's level.
+            let x = try pickedUpX("L1", in: f.list) - SidebarListView.folderIndent
             dropLivePage("L1", at: screenPoint(NSPoint(x: x, y: after.minY + 2), in: f.window), in: f.list)
 
             let landed = try #require(f.manager.tabs(in: f.space).first { $0.displayTitle == "L1" })
@@ -2414,6 +2690,208 @@ extension SidebarCardDragTests {
         }
     }
 
+    /// A pinned page moved between two windows, then an unrelated bookmark added through another window: ⌘Z must
+    /// not take the later bookmark with the move. It refuses the move and says why.
+    @Test func undoingACrossWindowPinnedMoveKeepsALaterBookmark() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Undo elsewhere").id
+            let moved = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/moved")!,
+                                                                title: "Moved", to: personal))
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = crossWindow(sourceManager, at: 0)
+            let target = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); target.window?.close() }
+            let drop = SidebarDrop(section: .bookmarks, index: 0, folder: nil,
+                                   place: .gap(above: nil, below: nil, depth: 0))
+            _ = target.takePinned(moved.id, from: source, to: drop, at: .zero)
+            #expect(Library.shared.spaceID(ofBookmark: moved.id) == other, "the page moved to the other window's space")
+            // A change made from the other window after the move: it must survive the move's undo.
+            var later: Bookmark?
+            source.pageChange("Add Later") {
+                later = Library.shared.addBookmark(url: URL(string: "https://example.com/later")!,
+                                                   title: "Later", to: personal, at: 0)
+            }
+            let added = try #require(later)
+            target.sidebarUndo.undo()
+            #expect(Library.shared.bookmark(added.id) != nil, "the later bookmark survives")
+            #expect(Library.shared.spaceID(ofBookmark: moved.id) == other,
+                    "the refused undo leaves the moved page where it went")
+            let toast = target.root.overlay.subviews.compactMap { $0 as? ToastView }.first
+            #expect(toast?.label.stringValue == "Can’t undo: spaces or pinned tabs have changed since then",
+                    "the undo says why it refused: \(toast?.label.stringValue ?? "no toast")")
+        }
+    }
+
+    /// A pinned card carried to another window's tiles, then an unrelated bookmark added here: the move's undo
+    /// must not take the later bookmark with it either.
+    @Test func undoingACrossWindowCardSetKeepsALaterBookmark() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Card set elsewhere").id
+            let moved = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/set-moved")!,
+                                                                title: "Set Moved", to: personal))
+            let anchor = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/set-anchor")!,
+                                                                 title: "Set Anchor", to: other))
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = crossWindow(sourceManager, at: 0)
+            let target = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); target.window?.close() }
+            target.sidebar.pinnedTiles.isDropTarget = true
+            target.sidebar.pinnedTiles.debugSetDrop(1)
+            _ = target.takeCardSet([.bookmark(moved.id)], from: source, at: .zero)
+            #expect(Library.shared.spaceID(ofBookmark: moved.id) == other, "the card moved to the other window's space")
+            #expect(Library.shared.bookmarks(in: other).map(\.id) == [anchor.id, moved.id])
+            var later: Bookmark?
+            source.pageChange("Add Later") {
+                later = Library.shared.addBookmark(url: URL(string: "https://example.com/set-later")!,
+                                                   title: "Set Later", to: personal, at: 0)
+            }
+            let added = try #require(later)
+            target.sidebarUndo.undo()
+            #expect(Library.shared.bookmark(added.id) != nil, "the later bookmark survives")
+            #expect(Library.shared.spaceID(ofBookmark: moved.id) == other,
+                    "the refused undo leaves the moved card where it went")
+            let toast = target.root.overlay.subviews.compactMap { $0 as? ToastView }.first
+            #expect(toast?.label.stringValue == "Can’t undo: spaces or pinned tabs have changed since then",
+                    "the undo says why it refused: \(toast?.label.stringValue ?? "no toast")")
+        }
+    }
+
+    // MARK: The line above the carried copy
+
+    /// Three tabs in a window laid out and on screen, with the first selected.
+    private func withFlatTabs(_ body: (BrowserWindowController, [Tab]) throws -> Void) throws {
+        let space = Library.shared.spaces[0].id
+        let before = Library.shared.snapshot
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate(); Library.shared.restore(before) }
+        let tabs = (0..<3).map {
+            Tab(url: URL(string: "https://example.com/drop-line/\($0)")!, title: "L\($0)", spaceID: space)
+        }
+        manager.adopt(tabs, in: space)
+        manager.select(tabs[0])
+        let controller = window(manager)
+        defer { controller.window?.close() }
+        controller.window?.orderFront(nil)
+        controller.sidebar.list.reload(animated: false)
+        controller.sidebar.layoutSubtreeIfNeeded()
+        try body(controller, tabs)
+    }
+
+    /// Carries the row named `title` to the gap above or below `anchor`, moved `dx` across. Returns the finger, held.
+    private func hold(_ title: String, above: Bool, of anchor: String, dx: CGFloat = 0,
+                      in controller: BrowserWindowController) throws -> (finger: TouchCarry, point: NSPoint) {
+        let list = controller.sidebar.list
+        let window = try #require(controller.window)
+        let grabbed = try #require(rows(list)["tab:\(title)"])
+        let row = try #require(rows(list)["tab:\(anchor)"])
+        let y = above ? row.minY - 1 : row.maxY + 1
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        #expect(list.debugBeginDrag("tab:\(title)"), "the row starts its drag")
+        let point = NSPoint(x: grabbed.midX + dx, y: window.frame.height - y)
+        finger.move(to: point)
+        return (finger, point)
+    }
+
+    /// Carries the row named `title`, moved `dx` across and to the gap under the last tab.
+    private func holdLine(_ title: String, dx: CGFloat = 0,
+                          in controller: BrowserWindowController) throws -> (finger: TouchCarry, point: NSPoint) {
+        try hold(title, above: false, of: "L2", dx: dx, in: controller)
+    }
+
+    /// A top-level line starts at the list's left edge, on screen as in the list.
+    @Test func aTopLevelLineStartsAtTheListsLeftEdge() throws {
+        try withFlatTabs { controller, _ in
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let held = try holdLine("L0", in: controller)
+            defer { held.finger.cancel() }
+            let inList = try #require(list.debugInsertionLine)
+            #expect(inList.minX == 0, "a top-level line starts at the list's left edge")
+            let line = try #require(list.lineScreenRect)
+            let leftEdge = window.convertPoint(toScreen: list.convert(NSPoint.zero, to: nil)).x
+            #expect(abs(line.minX - leftEdge) <= 1)
+        }
+    }
+
+    /// A line set in a level keeps the list's own indent on screen, whatever the window's origin.
+    @Test func aLineDeeperThanTheListStillShows() throws {
+        try withFlatTabs { controller, _ in
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let held = try holdLine("L0", dx: SidebarListView.folderIndent, in: controller)
+            defer { held.finger.cancel() }
+            let inList = try #require(list.debugInsertionLine)
+            #expect(inList.minX > 0, "the line is set in a level: \(inList)")
+            let onScreen = window.convertToScreen(list.convert(inList, to: nil))
+            let line = try #require(list.lineScreenRect)
+            #expect(abs(line.minX - onScreen.minX) <= 1)
+        }
+    }
+
+    /// The card's top sits at the cursor from the first frame, before any line shows.
+    @Test func theCardTopSitsAtTheCursor() throws {
+        try withFlatTabs { controller, _ in
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let row = try #require(rows(list)["tab:L0"])
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            #expect(list.debugBeginDrag("tab:L0"), "the row starts its drag")
+            defer { finger.cancel() }
+            let card = try #require(list.debugCarriedCardFrame)
+            let pointer = window.convertPoint(toScreen: NSPoint(x: row.midX, y: window.frame.height - row.midY))
+            #expect(abs(card.maxY - pointer.y) <= 2, "the card's top is at the cursor, card \(card) pointer \(pointer)")
+        }
+    }
+
+    /// The line's left edge shows at the top level and one level in, with the card to its right.
+    @Test func theLineLeftEdgeShowsAtEveryLevel() throws {
+        try withFlatTabs { controller, _ in
+            let list = controller.sidebar.list
+            let top = try holdLine("L0", in: controller)
+            let topLine = try #require(list.lineScreenRect, "the top-level line shows")
+            let topCard = try #require(list.debugCarriedCardFrame)
+            #expect(topCard.minX - topLine.minX >= 40, "top: card \(topCard) line \(topLine)")
+            top.finger.cancel()
+            let nested = try holdLine("L0", dx: SidebarListView.folderIndent, in: controller)
+            defer { nested.finger.cancel() }
+            let nestedLine = try #require(list.lineScreenRect, "the set-in line shows")
+            let nestedCard = try #require(list.debugCarriedCardFrame)
+            #expect(nestedCard.minX - nestedLine.minX >= 40, "nested: card \(nestedCard) line \(nestedLine)")
+        }
+    }
+
+    /// The lead never changes as the line moves, so the card moves at the pointer's own step with no side switch.
+    @Test func theLeadNeverChangesDuringTheDrag() throws {
+        try withFlatTabs { controller, _ in
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let held = try holdLine("L0", in: controller)
+            defer { held.finger.cancel() }
+            let first = try #require(list.debugLead)
+            let before = try #require(list.debugCarriedCardFrame)
+            let aboveL1 = try #require(rows(list)["tab:L1"])
+            let point = NSPoint(x: aboveL1.midX, y: window.frame.height - (aboveL1.maxY + 1))
+            held.finger.move(to: point)
+            let second = try #require(list.debugLead)
+            #expect(abs(second - first) <= 0.5, "the lead stays put, was \(first) now \(second)")
+            let pointer = window.convertPoint(toScreen: point)
+            let after = try #require(list.debugCarriedCardFrame)
+            let moved = window.convertPoint(toScreen: held.point).y - pointer.y
+            #expect(abs((before.midY - after.midY) - moved) <= 1, "the card moved with the pointer")
+        }
+    }
+
     /// A group in a manager the test is already holding.
     private func liveGroupForManager(_ manager: TabManager, in space: UUID, name: String,
                                      open: Bool) throws -> (group: UUID, tabs: [Tab]) {
@@ -2432,3 +2910,143 @@ extension SidebarCardDragTests {
     }
 }
 
+
+extension SidebarCardDragTests {
+    /// Pinned pages and tabs in one window, laid out and on screen, for the split-offer cases.
+    private func mixedWindow(pins titles: [String], tabs tabTitles: [String])
+        throws -> (controller: BrowserWindowController, pins: [Bookmark], tabs: [Tab]) {
+        let space = Library.shared.spaces[0].id
+        let pins = try titles.map {
+            try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/split-set/\($0)")!, title: $0, to: space))
+        }
+        let manager = TabManager(spaceID: space)
+        let tabs = tabTitles.map {
+            Tab(url: URL(string: "https://example.com/split-set/tab/\($0)")!, title: $0, spaceID: space)
+        }
+        manager.adopt(tabs, in: space)
+        if let first = tabs.first { manager.select(first) }
+        let controller = window(manager)
+        controller.window?.orderFront(nil)
+        controller.sidebar.list.reload(animated: false)
+        controller.sidebar.layoutSubtreeIfNeeded()
+        return (controller, pins, tabs)
+    }
+
+    /// Whether the split offer is `id` (nil: nothing) for `seconds`, looking every 20 ms. The offer waits 80 ms
+    /// before it shows, so a set's absence is checked over a moment, not once.
+    private func splitOffer(_ list: SidebarListView, is id: UUID?, for seconds: Double) async -> Bool {
+        for _ in 0..<Int(seconds / 0.02) {
+            if list.debugSplitTarget() == id { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return list.debugSplitTarget() == id
+    }
+
+    /// The point on a role's row that is its middle, as the finger takes it.
+    private func middlePoint(_ row: String, in list: SidebarListView, window: NSWindow) throws -> NSPoint {
+        let frame = try #require(rows(list)[row])
+        return NSPoint(x: frame.midX, y: window.frame.height - frame.midY)
+    }
+
+    /// A picked set of tabs over another tab's middle: no split ring, and no split on release.
+    @Test func aPickedSetOfTabsOverATabRowsMiddleOffersNoSplit() async throws {
+        let before = Library.shared.snapshot
+        let (controller, _, tabs) = try mixedWindow(pins: [], tabs: ["L0", "L1", "L2"])
+        defer { controller.tabManager.invalidate(); controller.window?.close(); Library.shared.restore(before) }
+        let list = controller.sidebar.list
+        let window = try #require(controller.window)
+        let middle = try middlePoint("tab:L1", in: list, window: window)
+        list.mark(pages: [tabs[0], tabs[2]])
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        defer { finger.cancel() }
+        #expect(list.debugBeginDrag("tab:L0"), "the marked row starts the set's drag")
+        #expect(list.debugDragTogether().count == 2, "actual \(list.debugDragTogether())")
+        finger.move(to: middle)
+        #expect(list.debugSplitTarget() == nil, "a set never offers the split")
+        #expect(await splitOffer(list, is: nil, for: 0.4), "the offer never arrives for a set")
+        finger.release(at: middle)
+        #expect(controller.tabManager.split(for: tabs[0]) == nil, "no split was made")
+        #expect(controller.tabManager.tabs(in: controller.tabManager.currentSpaceID).count == 3)
+    }
+
+    /// A picked set of pinned pages over a tab row's middle: no split ring, and the pages become tabs there.
+    @Test func aPickedSetOfPinnedPagesOverATabRowsMiddleOffersNoSplit() async throws {
+        let before = Library.shared.snapshot
+        let (controller, pins, tabs) = try mixedWindow(pins: ["P0", "P1"], tabs: ["L0", "L1"])
+        defer { controller.tabManager.invalidate(); controller.window?.close(); Library.shared.restore(before) }
+        let list = controller.sidebar.list
+        let window = try #require(controller.window)
+        let middle = try middlePoint("tab:L1", in: list, window: window)
+        list.mark(pins: [pins[0].id, pins[1].id])
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        defer { finger.cancel() }
+        #expect(list.debugBeginDrag("pin:P0"), "the marked row starts the set's drag")
+        #expect(list.debugDragTogether().count == 2, "actual \(list.debugDragTogether())")
+        finger.move(to: middle)
+        #expect(list.debugSplitTarget() == nil, "a set never offers the split")
+        #expect(await splitOffer(list, is: nil, for: 0.4), "the offer never arrives for a set")
+        finger.release(at: middle)
+        #expect(controller.tabManager.split(for: tabs[1]) == nil, "no split was made")
+        #expect(controller.tabManager.tabs(in: controller.tabManager.currentSpaceID).count == 4,
+                "both pages became tabs: \(controller.tabManager.tabs(in: controller.tabManager.currentSpaceID).map(\.displayTitle))")
+    }
+
+    /// A picked set of pinned pages over a pinned page's middle: no split ring, and the set lands at that row.
+    @Test func aPickedSetOfPinnedPagesOverAPinnedRowsMiddleOffersNoSplit() async throws {
+        let before = Library.shared.snapshot
+        let (controller, pins, _) = try mixedWindow(pins: ["P0", "P1", "P2"], tabs: [])
+        defer { controller.tabManager.invalidate(); controller.window?.close(); Library.shared.restore(before) }
+        let list = controller.sidebar.list
+        let window = try #require(controller.window)
+        let middle = try middlePoint("pin:P2", in: list, window: window)
+        list.mark(pins: [pins[0].id, pins[1].id])
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        defer { finger.cancel() }
+        #expect(list.debugBeginDrag("pin:P0"), "the marked row starts the set's drag")
+        finger.move(to: middle)
+        #expect(list.debugSplitTarget() == nil, "a set never offers the split")
+        #expect(await splitOffer(list, is: nil, for: 0.4), "the offer never arrives for a set")
+        // The rows can settle while the pointer rests, so the release aims at P2's middle as it is now.
+        let settled = try middlePoint("pin:P2", in: list, window: window)
+        finger.move(to: settled)
+        #expect(list.debugSplitTarget() == nil, "a set still offers nothing after the rest")
+        finger.release(at: settled)
+        #expect(Library.shared.pinnedSplit(containing: pins[0].id) == nil, "no pinned split was made")
+        for pin in pins {
+            #expect(Library.shared.bookmark(pin.id) != nil, "\(pin.title) stays pinned")
+        }
+    }
+
+    /// One tab over another's middle: the offer still arrives.
+    @Test func oneTabStillOffersTheSplitOnATabRowsMiddle() async throws {
+        let before = Library.shared.snapshot
+        let (controller, _, tabs) = try mixedWindow(pins: [], tabs: ["L0", "L1"])
+        defer { controller.tabManager.invalidate(); controller.window?.close(); Library.shared.restore(before) }
+        let list = controller.sidebar.list
+        let window = try #require(controller.window)
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        defer { finger.cancel() }
+        #expect(list.debugBeginDrag("tab:L0"), "the row starts its drag")
+        finger.move(to: try middlePoint("tab:L1", in: list, window: window))
+        #expect(await splitOffer(list, is: tabs[1].id, for: 2), "one tab still offers the split")
+    }
+
+    /// One pinned page over another's middle: the offer still arrives.
+    @Test func onePinnedPageStillOffersTheSplitOnAPinnedRowsMiddle() async throws {
+        let before = Library.shared.snapshot
+        let (controller, pins, _) = try mixedWindow(pins: ["P0", "P1"], tabs: ["L0"])
+        defer { controller.tabManager.invalidate(); controller.window?.close(); Library.shared.restore(before) }
+        let list = controller.sidebar.list
+        let window = try #require(controller.window)
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        defer { finger.cancel() }
+        #expect(list.debugBeginDrag("pin:P1"), "the row starts its drag")
+        finger.move(to: try middlePoint("pin:P0", in: list, window: window))
+        #expect(await splitOffer(list, is: pins[0].id, for: 2), "one pinned page still offers the split")
+    }
+}

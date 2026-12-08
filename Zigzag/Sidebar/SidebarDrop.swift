@@ -96,15 +96,18 @@ nonisolated struct DragSnapshot {
     /// The place of an empty folder that has no stored place: the top of its parent, in the folders' own order, as the
     /// list draws it. Without this a drop beside such a folder reads its place from the page line and lands above it.
     private let emptyFolderPlace: [UUID: Double]
+    /// The pinned pages whose middle takes the carried row as a split, worked out once for the drag.
+    private let splittable: Set<SidebarItem>
 
     init(rows: [DropRow], order: [UUID], fullOrder: [UUID] = [], folders: [BookmarkFolder], carried: Set<SidebarItem>,
-         kind: DragKind, carriedFolder: UUID?) {
+         kind: DragKind, carriedFolder: UUID?, splittable: Set<SidebarItem> = []) {
         self.rows = rows
         self.order = order
         self.folders = folders
         self.carried = carried
         self.kind = kind
         self.carriedFolder = carriedFolder
+        self.splittable = splittable
         // A folder's stored rank is a place on the full page line. The indexes and places below are on the line the
         // pages that stay make, so the rank moves with the carried pages: find the last page that stays before it and
         // put the folder just after that page's new index. Without this, a drop beside an empty folder inside a folder
@@ -256,6 +259,12 @@ nonisolated struct DragSnapshot {
             return SidebarDrop(section: .bookmarks, index: folderEnd[id] ?? order.count, folder: id,
                                place: .onto(hit.item))
         }
+        // A pinned page's middle is its split, as a tab's is: the drop says so, so the line, the offer and the
+        // landing read one answer. `splittable` is worked out once for the carried row.
+        if let hit, case .bookmark(let id) = hit.item, band == .onto, splittable.contains(hit.item) {
+            return SidebarDrop(section: .bookmarks, index: pageIndex[id] ?? order.count, folder: pageFolder[id],
+                               place: .onto(hit.item))
+        }
 
         // 3. Above or below a row is that row's own level. The pointer's x steps in or out only at the two boundary
         // gaps, in step 5. A folder is entered by its row's middle or by a boundary choice, so the line and the drop
@@ -310,12 +319,12 @@ nonisolated struct DragSnapshot {
         }
 
         // 5. The gap below the last row inside an open folder lets the pointer's sideways movement pick the level:
-        // left of half a step the row lands after the folder at the folder's level, past it inside as its last child.
+        // short of a step it lands after the folder at the folder's level, a step in goes inside as its last child.
         // Every other gap takes the rows' level, including the gap just under a folder's row, which goes inside as its
         // first child.
         if grabbedAt != nil || pointerLevel,
            let landing = boundaryLanding(hit: hit, band: band, hitIndex: hitIndex,
-                                         rawAbove: rawAbove, rawBelow: rawBelow,
+                                         rawAbove: rawAbove,
                                          above: shownAbove, below: shownBelow,
                                          pointerX: pointer.x, grabbedAt: grabbedAt ?? 0,
                                          grabDepth: grabDepth, pointerLevel: pointerLevel, index: index) {
@@ -341,14 +350,13 @@ nonisolated struct DragSnapshot {
     }
 
     /// The level a sideways movement can choose at a gap. One gap offers it: just below the last row inside an open
-    /// folder, where the row below is outside it or nil. Short of half a step the row lands after the folder at the
-    /// folder's own level, past it inside as the folder's last child.
+    /// folder, where the row below is outside it or nil. Short of a step the row lands after the folder at the
+    /// folder's own level, a step in goes inside as the folder's last child.
     ///
     /// A folder row's own bottom band is the same gap, over its whole block. A row with no children below it is the
     /// other side of the same rule: after it, or as its only child. Nil at every other gap, including the gap just
     /// under a folder's row, and with no pick-up point, where the rows alone set the level.
     private func boundaryLanding(hit: DropRow?, band: RowBand?, hitIndex: Int?, rawAbove: DropRow?,
-                                 rawBelow: DropRow?,
                                  above shownAbove: DropRow?, below shownBelow: DropRow?,
                                  pointerX: CGFloat, grabbedAt: CGFloat, grabDepth: Int,
                                  pointerLevel: Bool, index: Int) -> BoundaryLanding? {
@@ -854,10 +862,6 @@ nonisolated struct TabDropSnapshot {
 
     /// How far a tab is nested, for the line's step under it.
     func level(of tab: UUID) -> Int? { levels[tab] }
-
-    /// The tab a released drop goes under, and the group it joins: the drop's own answers, worked out where the line
-    /// was. The landing reads these, so it cannot read a pointer the line never showed.
-    func landing(for drop: SidebarDrop) -> (parent: UUID?, group: UUID?) { (drop.folder, drop.group) }
 
     // MARK: The rows and the tabs
 

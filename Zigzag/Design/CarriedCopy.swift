@@ -31,17 +31,20 @@ final class CarriedCopy {
     private var rightLead: CGFloat = 0
     /// Enough to keep the card clear of the line's start and the left edge at every level.
     static let rightLeadDistance: CGFloat = 60
+    /// The deck behind a picked set, and its count.
+    private var stackBacks: [NSView] = []
+    private var stackBadge: NSTextField?
+    /// The badge's width, read from its text once: laying it out again for a row or a card shape must not grow it.
+    private var stackBadgeWidth: CGFloat = 0
     #if DEBUG
     /// What the deck's count says, read by a test against what moved.
     private let stack: Stack?
     var stackTotal: Int? { stack?.total }
-    /// How far the card leads the pointer, read by a test against its own place.
+    var debugStackBadgeFrame: NSRect? { stackBadge?.frame }
     var debugLead: CGFloat { lead }
     #endif
     /// Room around the card in its panel: enough for the shadow and for the card's right lead.
     private static let margin: CGFloat = 40
-    private var stackBacks: [NSView] = []
-    private var stackBadge: NSTextField?
 
     /// A copy of `view`, held where the pointer pressed it (a point on screen). `ground`: drawn under the picture, for
     /// rows that are see-through on the sidebar. `alternate`: the second shape, the pointer holding it at `grab`.
@@ -54,11 +57,9 @@ final class CarriedCopy {
                   alternate: alternate)
     }
 
-    /// What a picked set looks like while carried: how many rows, and how many of them are folders and tabs.
+    /// How many items a picked set holds: every row and every tab carried with it.
     struct Stack {
         let total: Int
-        let folders: Int
-        let tabs: Int
     }
 
     /// A copy of something not shown at this size (a pane's page, small): `image` at `size`, the pointer holding it at
@@ -118,11 +119,10 @@ final class CarriedCopy {
         follow(screenPoint)
     }
 
-    /// Draws the rest of a picked set behind the top card: up to two more cards, and a small count. Over five rows
-    /// the count says how many folders and tabs are in the set.
+    /// Draws the rest of a picked set behind the top card: up to two more cards, and the count of every item in it.
     private func showStack(_ stack: Stack, in content: NSView, fill: CGColor?) {
         if stack.total > 1 {
-            for step in (1...min(2, stack.total - 1)).reversed() {
+            for _ in (1...min(2, stack.total - 1)).reversed() {
                 let back = NSView()
                 back.wantsLayer = true
                 back.layer?.cornerCurve = .continuous
@@ -133,15 +133,7 @@ final class CarriedCopy {
                 stackBacks.append(back)
             }
         }
-        let text: String
-        if stack.total > 5 {
-            var parts: [String] = []
-            if stack.folders > 0 { parts.append("\(stack.folders) folders") }
-            if stack.tabs > 0 { parts.append("\(stack.tabs) tabs") }
-            text = parts.isEmpty ? "\(stack.total)" : "+ " + parts.joined(separator: " and ")
-        } else {
-            text = "\(stack.total)"
-        }
+        let text = Self.stackText(for: stack)
         let badge = NSTextField(labelWithString: text)
         badge.font = .systemFont(ofSize: 11, weight: .semibold)
         badge.textColor = .white
@@ -150,9 +142,17 @@ final class CarriedCopy {
         badge.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
         badge.layer?.cornerRadius = 7
         badge.sizeToFit()
+        // One width for every count up to three digits, and the same on a row and a card.
+        stackBadgeWidth = max(40, badge.frame.width + 12)
         content.addSubview(badge, positioned: .above, relativeTo: card)
         stackBadge = badge
         layoutStack(card.frame)
+    }
+
+    /// The count a carried set's badge shows: the total number of items, and nothing else. The digits are not
+    /// translated, so no language needs a noun or a plural for them.
+    static func stackText(for stack: Stack) -> String {
+        String(stack.total)
     }
 
     /// Puts the deck and the count around the top card's current shape, so they follow a row-shaped set too.
@@ -164,7 +164,7 @@ final class CarriedCopy {
             back.layer?.cornerRadius = showsAlternate ? alternateRadius : radius
         }
         guard let badge = stackBadge else { return }
-        let width = max(20, badge.frame.width + 12)
+        let width = stackBadgeWidth > 0 ? stackBadgeWidth : max(40, badge.frame.width + 12)
         badge.frame = NSRect(x: frame.maxX - width - 6, y: frame.minY + 5, width: width, height: 16)
     }
 
@@ -268,9 +268,11 @@ final class CarriedCopy {
         panel.setFrameOrigin(target)
     }
 
-    /// The card on screen, where it shows now.
+    /// The card and the deck behind a picked set, on screen, where they show now.
     var visibleCardFrame: NSRect {
-        card.frame.offsetBy(dx: panel.frame.minX, dy: panel.frame.minY)
+        var frame = card.frame
+        for back in stackBacks { frame = frame.union(back.frame) }
+        return frame.offsetBy(dx: panel.frame.minX, dy: panel.frame.minY)
     }
 
     /// Puts the card's top at the pointer and its left a fixed distance to the right. The line's indent shows to its

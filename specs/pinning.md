@@ -126,6 +126,9 @@
   Test: CardSetDragTests.rightClickMoveToSpaceOnAFavouriteCardMovesThePickedSet
   Test: CardSetDragTests.aSingleFavouriteCardToAnotherProfilesSpaceAsksOnce
   Test: CardSetDragTests.rightClickMoveToSpaceTakesTheMixedPickedSet
+- A favorite that was pinned carries its pinned place through sync, so removing it from Favorites on another Mac returns it to that Mac's matching place. The record names the space and folder by the sending Mac's IDs, and the reading Mac maps them through the sync aliases to its own space and folder, keeping the index. A place whose space is not on the reading Mac is dropped, and the favorite stays a favorite. If the space is there but the folder is not, the folder is dropped from the place and the page still has the space and the index. A record written before the place was carried has no place.
+  Test: SyncTests.aFavoritesPinnedPlaceTravelsWithIt
+  Test: SyncTests.anOlderFavoriteRecordWithoutAPlaceStillReads
 - Remove from Favorites on a picked favorite → every picked favorite goes, in one ⌘Z. One keeps Remove from Favorites. Several say Remove N Favorites. Each page goes back to its old pinned place when it had one, else to the first regular tab, and a split favorite counts once. A pinned tile that isn't picked stays where it is.
   Test: SidebarRowMenuTests.removingPickedFavoritesUsesThePluralTitle
   Test: SidebarRowMenuTests.aFavoriteMenuRemovesOnlyPickedFavoritesNotPinnedTiles
@@ -140,14 +143,6 @@
   Test: PinnedGroupTests.undoAfterAMixedRemovalRestoresBothGrids
   Test: SidebarRowMenuTests.aLiveFolderPageInAMixedPickStaysInItsFeed
   Test: SidebarRowMenuTests.aPrivateWindowOffersNoMixedRemoval
-- Favorites and pinned tiles share one column count, and the favorites count alone sets it. Automatic gives 2 to 6 columns by the width and the favorites count, or 2, 3 or 4 as chosen in Settings. Adding or removing a pinned tile never changes the favorites' columns. The pinned tiles take the favorites' count at the same width. This differs from upstream on purpose, where both grids were counted together and a pinned tile could reflow the favorites.
-  Test: FavoriteColumnTests.pinnedTilesDoNotChangeTheFavoritesColumns
-  Test: FavoriteColumnTests.pinnedTilesUseTheFavoritesColumns
-  Test: FavoriteColumnTests.theSettingOffersFourAndKeepsIt
-- Rows come out even, with no avoidable lone card. Five favorites where four fit are 3 + 2, because 4 + 1 would leave one card alone. Six where four fit are 3 + 3. Twelve where four fit are three rows of 4, and twelve at the widest sidebar are 6 + 6. Thirteen where four fit have no avoidable lone card, because 2, 3 and 4 each leave one over. At the widest they are 5 + 5 + 3.
-  Test: FavoriteColumnTests.fiveFavoritesUseThreeColumnsAtTheUsualWidthToAvoidALoneCard
-  Test: FavoriteColumnTests.thirteenFavoritesLeaveNoAvoidableLoneCard
-  Test: FavoriteColumnTests.twelveFavoritesUseSixColumnsAtTheWidestWidth
 - Delete Favorite on a favorite card → the card and its open page go, and no tab takes their place. One ⌘Z brings the card and the page back, and ⇧⌘Z deletes them again. Several picked favorites say Delete N Favorites.
   Test: SidebarRowMenuTests.deletingAFavoriteCardLeavesNoTab
   Test: SidebarRowMenuTests.theDeleteTitlesSayHowMany
@@ -199,12 +194,16 @@
   Test: SidebarRowMenuTests.aPinnedPageThatWanderedOffLeadsWithGoingBackOrKeepingIt
 - The × on a pinned tab that wandered off → it says Back to Pinned Page and goes back; a middle-click still unloads.
   No test yet.
-- Unpin Tab → it goes back among the tabs, at the top; Remove Pinned Page → it's gone and its page closes, with Undo on the toast.
+- Unpin Tab → it goes back among the tabs, at the top; Remove Pinned Page → it also goes back among the tabs, at the first regular tab's place, with Undo on the toast.
+  Test: SidebarRowMenuTests.removingOnePinnedPageReturnsItAsATab
   Test: SidebarRowMenuTests.removingOnePinnedTileKeepsTheSingularTitle
-- Remove Pinned Page on a picked tile or row → every picked pinned page goes, in one ⌘Z. One keeps Remove Pinned Page. Several say Remove N Pinned Pages. A pinned split counts once, and a picked favorite stays where it is.
 - Remove Pinned Page on a picked tile or row → every picked pinned page goes back among the tabs in picked order, at the first regular tab's place, in one ⌘Z. One keeps Remove Pinned Page. Several say Remove N Pinned Pages. A pinned split counts once and comes back as the same split. A pinned page in a folder comes back as a tab and the folder stays. A live folder's page stays in its feed. A favorite that isn't picked stays where it is. Remove n Cards takes a mixed pick of favorites and pinned pages as one set.
   Test: SidebarRowMenuTests.removingPickedPinnedTilesUsesThePluralTitle
+  Test: SidebarRowMenuTests.removingTwoPickedPinnedPagesReturnsBothAsTabsInOneUndo
   Test: SidebarRowMenuTests.aPinnedTileMenuRemovesOnlyPickedPinnedTilesNotFavorites
+  Test: SidebarRowMenuTests.aPickedLiveFolderPageIsNotRemovedAsAPin
+  Test: PinnedGroupTests.removingAPickedPinnedPageFromAFolderReturnsItAsATab
+  Test: PinnedGroupTests.aPinnedSplitCountsOnceAndReturnsAsASplit
   Test: FavoriteRemovalTests.removingTwoPickedPinnedTilesRemovesBothInOneUndo
   Test: FavoriteRemovalTests.undoRestoresEachPinnedPageToItsOldPlace
 - Delete Pinned Page on a pinned tile or row → the card and its open page go, and no tab takes their place. One ⌘Z brings the card and the page back, and ⇧⌘Z deletes them again. Several say Delete N Pinned Pages. A page inside a pinned group folder goes on its own and the folder stays. A live folder's page stays in its feed.
@@ -330,6 +329,13 @@
 - A favorite dropped above Old or below Docs → the line and the landing are the same gap.
   Test: SidebarCardDragTests.aFavoriteOverOldDrawsAndLandsAtTheSameGap
   Test: SidebarCardDragTests.aFavoriteBelowDocsDrawsAndLandsAboveB
+- A card resting on a shut folder → the folder flashes twice and opens after 0.8 seconds.
+  Test: SidebarCardDragTests.aCardOverAShutFolderFlashesTwiceThenOpensIt
+- A drag swept quickly across shut folders → only the folder it rests on fills, then flashes twice and opens after 0.8 seconds. Rows crossed leave no fill behind.
+  Test: SidebarCardDragTests.aFastSweepLightsOnlyTheFolderItStopsOn
+- A drag that opens a shut folder then moves away → it closes again. Folders open before the drag stay open, and the drop's folder stays open.
+  Test: SidebarCardDragTests.aFolderOpenedByTheDragClosesWhenThePointerLeavesIt
+  Test: SidebarCardDragTests.aFolderAlreadyOpenStaysOpenWhenTheDragMovesOn
 - A row dropped between tiles → pinned there, out of any folder; on a tile's middle, the two open side by side.
   Test: AppearanceSwitchesTests.aFoldersPageDroppedOnTheTilesIsPinnedThereOutOfItsFolder
 - A favorite dropped between tiles → pinned there; it leaves Favorites.

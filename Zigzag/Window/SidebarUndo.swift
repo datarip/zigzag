@@ -82,7 +82,8 @@ extension BrowserWindowController {
     /// they were (the same pages, names and places, open or not); ⇧⌘Z does the change again.
     /// `puttingBack`: the change only takes pinned pages or folders away, and ⌘Z puts back just those, whatever else
     /// changed in the library since.
-    func pageChange(_ name: String, puttingBack: Bool = false, _ change: @escaping () -> Void) {
+    func pageChange(_ name: String, puttingBack: Bool = false, livePageCopy: Bool = false,
+                    _ change: @escaping () -> Void) {
         // One step of a bigger change: the outer one records it all.
         if isInPageChange { change(); return }
         let before = (library: Library.shared.snapshot, tabs: tabManager.arrangement)
@@ -94,12 +95,23 @@ extension BrowserWindowController {
         if puttingBack { registerPutBack(name, before: before, after: after, change); return }
         sidebarUndo.registerUndo(withTarget: self) { controller in
             guard controller.libraryUnchanged(since: after.library), controller.tabsUnchanged(since: after.tabs) else { return }
-            Library.shared.restore(before.library)
-            controller.tabManager.restore(before.tabs, undoing: after.tabs)
+            if livePageCopy {
+                // Only the live page's copy: its feed row must not slide or blink while the copy comes out. The
+                // library and tabs restore as one structure change, applied in place.
+                controller.sidebar.list.nextReloadIsInstant = true
+                controller.edgeSidebar?.list.nextReloadIsInstant = true
+                controller.tabManager.together {
+                    Library.shared.restore(before.library)
+                    controller.tabManager.restore(before.tabs, undoing: after.tabs)
+                }
+            } else {
+                Library.shared.restore(before.library)
+                controller.tabManager.restore(before.tabs, undoing: after.tabs)
+            }
             controller.clearCardPick()
             controller.sidebarUndo.registerUndo(withTarget: controller) { controller in
                 guard controller.libraryUnchanged(since: before.library), controller.tabsUnchanged(since: before.tabs) else { return }
-                controller.pageChange(name, change)
+                controller.pageChange(name, livePageCopy: livePageCopy, change)
             }
             controller.sidebarUndo.setActionName(name)
         }
@@ -126,6 +138,14 @@ extension BrowserWindowController {
     /// Whether this window's tabs are still as a change left them; if not, says why ⌘Z did nothing.
     private func tabsUnchanged(since arrangement: TabManager.Arrangement) -> Bool {
         guard !tabManager.isUnchanged(since: arrangement) else { return true }
+        Toast.show(String(localized: "Can’t undo: tabs have changed since then", comment: "Toast when ⌘Z can't take back a change because the tabs changed since."), symbol: "arrow.uturn.backward", duration: 2.5, in: self)
+        return false
+    }
+
+    /// Whether every window's tabs are still as a cross-window change left them; if not, says why ⌘Z did nothing.
+    /// The library is shared, so it is checked once beside this; the tabs belong to each window and are checked here.
+    func tabsUnchanged(in arrangements: [(controller: BrowserWindowController, arrangement: TabManager.Arrangement)]) -> Bool {
+        guard arrangements.contains(where: { !$0.controller.tabManager.isUnchanged(since: $0.arrangement) }) else { return true }
         Toast.show(String(localized: "Can’t undo: tabs have changed since then", comment: "Toast when ⌘Z can't take back a change because the tabs changed since."), symbol: "arrow.uturn.backward", duration: 2.5, in: self)
         return false
     }
@@ -320,9 +340,11 @@ extension BrowserWindowController {
         pageChange(String(localized: "Add to Favorites", comment: "Undo action name, shown in the Edit menu as Undo Add to Favorites.")) { [tabManager] in tabManager.joinFavorite(tab, onto: favoriteID, onRight: onRight) }
     }
 
-    /// A favorite back to a regular tab in a space's list (nil: the space you're in).
-    func unfavoriteWithUndo(_ id: UUID, to index: Int, in spaceID: UUID? = nil) {
-        pageChange(String(localized: "Move to Tabs", comment: "Undo action name, shown in the Edit menu as Undo Move to Tabs.")) { [tabManager] in tabManager.unbookmark(id, toIndex: index, in: spaceID) }
+    /// A favorite back to a regular tab in a space's list (nil: the space you're in). `under` and `group` are the
+    /// place the drop showed, so a card let go on a tab's right line nests where the line was.
+    func unfavoriteWithUndo(_ id: UUID, to index: Int, in spaceID: UUID? = nil, under parent: UUID? = nil,
+                            group: UUID? = nil) {
+        pageChange(String(localized: "Move to Tabs", comment: "Undo action name, shown in the Edit menu as Undo Move to Tabs.")) { [tabManager] in tabManager.unbookmark(id, toIndex: index, in: spaceID, under: parent, group: group) }
     }
 
     /// Remove from Favorites: each page goes back to its old pinned place, or to the first regular tab. One undo,

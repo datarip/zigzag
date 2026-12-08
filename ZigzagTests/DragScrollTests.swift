@@ -108,7 +108,8 @@ struct DragScrollTests {
         let (controller, manager, space, _) = try tallList(60, height: 420)
         defer { manager.invalidate(); controller.window?.close() }
         let profile = Library.shared.profileID(ofSpace: space)
-        for index in 0..<12 {
+        // Twenty at four columns are five rows, past the three-row cap this window leaves the grid.
+        for index in 0..<20 {
             _ = Library.shared.addFavorite(url: URL(string: "https://example.com/f\(index)")!, title: "F\(index)", in: profile)
         }
         let sidebar = controller.sidebar

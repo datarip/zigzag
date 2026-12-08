@@ -9,6 +9,8 @@
   Test: TileLayoutTests.aQuarterThatCannotSplitTakesTheNewPage
 - Drop a row onto the middle of another sidebar row → the two open side by side.
   Test: SplitCloseTests.aRowDroppedOnAnotherRowsMiddleOpensBesideIt
+- Drop a picked set onto a row's middle → no split; the set lands at that row, as its rows.
+  Test: SidebarCardDragTests.aPickedSetOfTabsOverATabRowsMiddleOffersNoSplit
 - Drop a page of another split → no split; that split stays as it is.
   Test: SplitDropTests.aSplitIsNeverBrokenByADrop
 - Drop a link or file on the page → it opens as a tab, not a split.

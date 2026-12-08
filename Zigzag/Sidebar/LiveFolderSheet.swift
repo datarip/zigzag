@@ -373,10 +373,16 @@ extension SidebarMenus {
             Item(String(localized: "Edit…", comment: "Item in a live folder's menu in the sidebar: opens its sheet to change its name, source or how many pages it shows."), symbol: Symbol.edit) { controller.editLiveFolder(folder.id) },
             Item(changeIconTitle, symbol: Symbol.changeIcon) { controller.chooseFolderIcon(folder.id) },
         ]
+        let picked = controller.pickedSidebarItems(including: .folder(folder.id))
+        var organize: [NSMenuItem] = []
+        // The live folder and its feed go to another space, as a plain folder does, when the pick is only its row.
+        if Library.shared.yourSpaces.count > 1, let space = Library.shared.spaceID(ofFolder: folder.id) {
+            organize.append(Submenu(String(localized: "Move to Space", comment: "Item in a live folder's context menu in the sidebar. Opens a list of spaces."), symbol: Symbol.moveTo,
+                                    spaceItems(excluding: space) { controller.movePickedSidebarSet(picked, to: $0.id) }))
+        }
         var close: [NSMenuItem] = []
         // Delete takes the whole pick: this live folder alone says so, several say how many.
         if !controller.tabManager.isPrivate {
-            let picked = controller.pickedSidebarItems(including: .folder(folder.id))
             let deleteCards = controller.pickedDeleteCards(in: picked)
             if !deleteCards.isEmpty {
                 close.append(Item(SidebarMenus.deleteTitle(for: deleteCards), symbol: Symbol.remove, destructive: true) {
@@ -384,7 +390,7 @@ extension SidebarMenus {
                 })
             }
         }
-        let result = menu([updated, problem, open, view, reading, edit, close])
+        let result = menu([updated, problem, open, view, reading, organize, edit, close])
         result.updates = MenuUpdates(changes: live.changed) { [weak controller] in
             guard let controller, let now = Library.shared.folder(folder.id), now.live != nil else { return nil }
             return liveFolderMenu(for: now, controller: controller)
