@@ -64,6 +64,23 @@ struct CleanLinkTests {
         #expect(board.data(forType: .html) == nil && board.data(forType: .rtf) == nil)
     }
 
+    @Test func bulkCopyWritesOneCleanLinkPerLine() throws {
+        let board = NSPasteboard(name: NSPasteboard.Name("CleanLinkTests-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        CleanLink.write([(url: URL(string: "https://example.com/one?utm_source=x")!, title: "One"),
+                         (url: URL(string: "https://example.com/two?fbclid=2")!, title: "Two & a half")], to: board)
+        #expect(board.string(forType: .string) == "https://example.com/one\nhttps://example.com/two")
+        let html = try #require(board.string(forType: .html))
+        #expect(html.contains("<a href=\"https://example.com/one\">One</a>"))
+        #expect(html.contains("<a href=\"https://example.com/two\">Two &amp; a half</a>"))
+        let rtf = try #require(board.data(forType: .rtf))
+        let text = try NSAttributedString(data: rtf, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil)
+        #expect(text.string == "One\nTwo & a half")
+        let second = (text.string as NSString).range(of: "Two")
+        let link = text.attribute(.link, at: second.location, effectiveRange: nil)
+        #expect((link as? URL)?.absoluteString ?? (link as? String) == "https://example.com/two")
+    }
+
     @Test func markdownUsesTheCleanAddress() {
         #expect(CleanLink.markdown(URL(string: "https://youtu.be/abc?si=x&t=5")!, title: "Video") == "[Video](https://youtu.be/abc?t=5)")
     }

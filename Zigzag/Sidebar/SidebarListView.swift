@@ -4662,15 +4662,17 @@ final class SidebarListView: NSView {
         // own to cross from.
         if section == .tabs, drag.originSpace != space {
             // A plain tab still goes where a tab on the dot goes: the top. A run keeps the line's place so every
-            // parent and the source order land together. A group row's middle is the group's end, the same as its
-            // insertion line, so the run joins last.
+            // parent and the source order land together.
             let plainTab: Bool = if picked.count == 1, case .tab(let id) = picked[0],
                                     let tab = manager.tab(with: id) {
                 manager.nestedTabs(under: tab).isEmpty
             } else {
                 false
             }
-            let groupEnd: Int? = drag.groupTarget.flatMap { group in
+            // A tab let go on the group row goes last. Any other drop keeps the line's own index, which already names
+            // the gap above the first tab, between the tabs, or below the last.
+            let groupRow: UUID? = if case .onto(.tabGroup(let id))? = tabDrop?.place { id } else { nil }
+            let groupEnd: Int? = groupRow.flatMap { group in
                 guard let last = manager.tabs(inGroup: group).last else { return nil }
                 return manager.tabs(in: space).firstIndex { $0 === last }.map { $0 + 1 }
             }
