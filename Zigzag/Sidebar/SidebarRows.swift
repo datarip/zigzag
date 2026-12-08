@@ -81,10 +81,12 @@ class SidebarRowView: InteractiveView {
         let base: NSColor?
         // While the list slides the card here from the row it was on, this row leaves its own card to it.
         let showsCard = (isSelected && !holdsCardBack) || isLifted
-        if showsCard {
-            base = isHovered ? Tokens.Chrome.cardHover : Tokens.Chrome.card
-        } else if isMarked {
+        // A picked row shows its mark over the card of the page you're on: the mark says what the next action will
+        // take, and the card's edge and shadow still say which page is showing.
+        if isMarked {
             base = Brand.Theme.for(self).accent.withAlphaComponent(isHovered ? 0.26 : 0.2)
+        } else if showsCard {
+            base = isHovered ? Tokens.Chrome.cardHover : Tokens.Chrome.card
         } else if isSelected {
             // Waiting for the sliding card: no wash of its own under the pointer, so one card arrives, not a second box.
             base = nil
@@ -1690,8 +1692,14 @@ final class FolderRowView: SidebarRowView, NSTextFieldDelegate {
     private let chevron = NSImageView()
     private let folderIcon = NSImageView()
     var isOpen = true { didSet { if oldValue != isOpen { showChevron(turning: true) } } }
-    /// While a pinned page or tab is dragged over it: it lights up to say it will take it.
-    var isDropTarget = false { didSet { stateDidChange(animated: true) } }
+    /// While a pinned page or tab is dragged over it: it lights up to say it will take it. The fill eases in; a row
+    /// left behind clears at once, with no fade, so a fast sweep leaves no trail.
+    var isDropTarget = false {
+        didSet {
+            guard oldValue != isDropTarget else { return }
+            stateDidChange(animated: isDropTarget)
+        }
+    }
     var onRename: ((String) -> Void)?
     private var renameField: PlainTextField?
     var isRenaming: Bool { renameField != nil }

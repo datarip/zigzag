@@ -117,6 +117,10 @@
   Test: SidebarRowMenuTests.aTabOfAnUnpinnableGroupStillAddsToFavorites
 - Move to Tabs on a favorite → it becomes a tab of the space you're in; Remove from Favorites → it's gone and its page closes.
   No test yet.
+- Favorites and pinned tiles show at most three cards in a row. A fourth starts a new row.
+  Test: FavoriteColumnTests.aFourthCardStartsANewRow
+- A favorite card holds one page. A split favorited from tabs becomes one card per page, never one card with two pages.
+  Test: PinnedGroupTests.aFavoriteGroupOfFourIsFourCards
 
 ## Pinned tabs
 - ⌘W on a pinned tab → it unloads and stays pinned.
@@ -204,6 +208,13 @@
   Test: AppearanceSwitchesTests.aTileOpensUnloadsAndHasThePinnedTabsMenu
 - Drag a tile among the tiles → it moves among the pinned pages, in one ⌘Z; out of the grid it goes into a folder, among the tabs, into Favorites, onto a space or another window, as its row would.
   Test: AppearanceSwitchesTests.draggingATileReordersThePinnedPages
+- A tile dropped at the top level of Pinned stays a tile. Dropped inside a folder or nested folder, at any gap, it becomes a pinned row at that gap.
+  Test: SidebarCardDragTests.aCardStaysACardAtTheRootAndBecomesARowInsideAFolder
+- A tile and a tab from another window land in this window's favorite grid or pinned-card grid at the line they show.
+  Test: SidebarCardDragTests.cardsAndTabsMoveIntoAnotherWindowsGrids
+- A favorite dropped above Old or below Docs → the line and the landing are the same gap.
+  Test: SidebarCardDragTests.aFavoriteOverOldDrawsAndLandsAtTheSameGap
+  Test: SidebarCardDragTests.aFavoriteBelowDocsDrawsAndLandsAboveB
 - A row dropped between tiles → pinned there, out of any folder; on a tile's middle, the two open side by side.
   Test: AppearanceSwitchesTests.aFoldersPageDroppedOnTheTilesIsPinnedThereOutOfItsFolder
 - A favorite dropped between tiles → pinned there; it leaves Favorites.
