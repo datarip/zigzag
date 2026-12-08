@@ -93,6 +93,7 @@ extension BrowserWindowController {
             guard controller.libraryUnchanged(since: after.library), controller.tabsUnchanged(since: after.tabs) else { return }
             Library.shared.restore(before.library)
             controller.tabManager.restore(before.tabs, undoing: after.tabs)
+            controller.clearCardPick()
             controller.sidebarUndo.registerUndo(withTarget: controller) { controller in
                 guard controller.libraryUnchanged(since: before.library), controller.tabsUnchanged(since: before.tabs) else { return }
                 controller.pageChange(name, change)

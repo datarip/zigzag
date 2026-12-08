@@ -72,6 +72,44 @@ struct TabGroupCrossWindowTests {
         return window.convertPoint(toScreen: NSPoint(x: frame.midX, y: window.frame.height - (frame.minY + 2)))
     }
 
+    /// A row's middle, where a group row takes a drop whole.
+    private func middle(_ name: String, in list: SidebarListView, window: NSWindow) -> NSPoint {
+        let frame = rows(list)[name]!
+        return window.convertPoint(toScreen: NSPoint(x: frame.midX, y: window.frame.height - frame.midY))
+    }
+
+    /// The short line just below a row, set in to the group's own tab level.
+    private func belowSetIn(_ name: String, groupRow: String, in list: SidebarListView, window: NSWindow) -> NSPoint {
+        let frame = rows(list)[name]!
+        let group = rows(list)[groupRow]!
+        let x = group.minX + SidebarListView.indent(depth: 1) + 2
+        return window.convertPoint(toScreen: NSPoint(x: x, y: window.frame.height - (frame.maxY + 2)))
+    }
+
+    /// J, T1 under it and T2 under T1, then S. The first three are the picked run.
+    private func makeNestedRun(_ manager: TabManager, in space: UUID)
+        -> (parent: Tab, child: Tab, grandchild: Tab, sibling: Tab) {
+        let parent = Tab(url: URL(string: "https://example.com/run/j")!, title: "J", spaceID: space)
+        let child = Tab(url: URL(string: "https://example.com/run/t1")!, title: "T1", spaceID: space)
+        let grandchild = Tab(url: URL(string: "https://example.com/run/t2")!, title: "T2", spaceID: space)
+        let sibling = Tab(url: URL(string: "https://example.com/run/s")!, title: "S", spaceID: space)
+        manager.adopt([parent, child, grandchild, sibling], in: space)
+        manager.move(child, to: 1, nesting: .under(parent.id))
+        manager.move(grandchild, to: 2, nesting: .under(child.id))
+        return (parent, child, grandchild, sibling)
+    }
+
+    private func expectNestedRunInside(_ group: UUID, after before: [UUID],
+                                       run: (parent: Tab, child: Tab, grandchild: Tab),
+                                       open: Bool, in manager: TabManager) {
+        #expect(manager.tabs(inGroup: group).map(\.id) == before + [run.parent.id, run.child.id, run.grandchild.id],
+                "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
+        #expect(manager.tab(with: run.parent.id)?.parentID == nil)
+        #expect(manager.tab(with: run.child.id)?.parentID == run.parent.id)
+        #expect(manager.tab(with: run.grandchild.id)?.parentID == run.child.id)
+        #expect(manager.group(group)?.isOpen == open)
+    }
+
     /// A group with two tabs, the second nested under the first, folded shut.
     @discardableResult
     private func makeGroup(_ manager: TabManager, in space: UUID, name: String) -> UUID? {
@@ -79,6 +117,18 @@ struct TabGroupCrossWindowTests {
             manager.newTab(url: URL(string: "https://example.com/\(title.lowercased())")!, spaceID: space, select: false)
         }
         guard tabs.count == 3, let group = manager.makeGroup(with: [tabs[0], tabs[1]], name: name) else { return nil }
+        manager.move(tabs[1], to: 1, nesting: .under(tabs[0].id))
+        manager.setGroupOpen(group, false)
+        return group
+    }
+
+    /// The same, with each row's own title, so the rows on show can be read by name in a test.
+    @discardableResult
+    private func makeTitledGroup(_ manager: TabManager, in space: UUID, name: String) -> UUID? {
+        let titles = ["One", "Two", "Three"]
+        let tabs = titles.map { Tab(url: URL(string: "https://example.com/\($0.lowercased())")!, title: $0, spaceID: space) }
+        manager.adopt(tabs, in: space)
+        guard let group = manager.makeGroup(with: [tabs[0], tabs[1]], name: name) else { return nil }
         manager.move(tabs[1], to: 1, nesting: .under(tabs[0].id))
         manager.setGroupOpen(group, false)
         return group
@@ -121,7 +171,7 @@ struct TabGroupCrossWindowTests {
             #expect(list.marked.contains(.tabGroup(group)), "⇧-click keeps the group in the range")
 
             folded.onClick?(click([]))
-            #expect(list.marked.isEmpty)
+            #expect(list.marked.contains(.tabGroup(group)), "a plain click on the marked group keeps the picks")
             #expect(manager.group(group)?.isOpen == true, "a plain click opens the group")
         }
     }
@@ -204,6 +254,139 @@ struct TabGroupCrossWindowTests {
             #expect(drag(source.sidebar.list, "group:Reading", to: point))
             #expect(Library.shared.folders(in: targetSpace).contains { $0.groupID == group })
             #expect(targetManager.selectedTab?.id == existing.id, "the target stays on the tab it was showing")
+        }
+    }
+
+    /// A picked nested run from Personal, dropped on a closed group's row in Other: it lands inside, last, with every
+    /// parent, and the group stays closed. One undo puts the run back and leaves the group as it was.
+    @Test func aNestedRunDroppedOnAClosedGroupFromAnotherWindowLandsInside() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Closed group run target").id
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let run = makeNestedRun(sourceManager, in: personal)
+            let group = try #require(makeTitledGroup(targetManager, in: other, name: "Reading"))
+            let before = targetManager.tabs(inGroup: group).map(\.id)
+            let source = window(sourceManager, x: 0)
+            let target = window(targetManager, x: 950)
+            defer { source.window?.close(); target.window?.close() }
+            let targetList = target.sidebar.list
+            let point = middle("group:Reading", in: targetList, window: try #require(target.window))
+            source.sidebar.list.mark(pages: [run.parent, run.child, run.grandchild])
+
+            #expect(drag(source.sidebar.list, "tab:J", to: point))
+            expectNestedRunInside(group, after: before, run: (run.parent, run.child, run.grandchild), open: false, in: targetManager)
+            #expect(sourceManager.tabs(in: personal).map(\.id) == [run.sibling.id], "the whole run leaves Personal")
+
+            target.sidebarUndo.undo()
+            #expect(sourceManager.tabs(in: personal).map(\.id)
+                    == [run.parent.id, run.child.id, run.grandchild.id, run.sibling.id],
+                    "actual \(sourceManager.tabs(in: personal).map(\.displayTitle))")
+            #expect(sourceManager.tab(with: run.parent.id)?.parentID == nil)
+            #expect(sourceManager.tab(with: run.child.id)?.parentID == run.parent.id)
+            #expect(sourceManager.tab(with: run.grandchild.id)?.parentID == run.child.id)
+            #expect(targetManager.tabs(inGroup: group).map(\.id) == before)
+            #expect(targetManager.group(group)?.isOpen == false)
+        }
+    }
+
+    /// The same on an open group's row: the run lands last inside, and the group stays open.
+    @Test func aNestedRunDroppedOnAnOpenGroupFromAnotherWindowLandsInside() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Open group run target").id
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let run = makeNestedRun(sourceManager, in: personal)
+            let group = try #require(makeTitledGroup(targetManager, in: other, name: "Reading"))
+            targetManager.setGroupOpen(group, true)
+            let before = targetManager.tabs(inGroup: group).map(\.id)
+            let source = window(sourceManager, x: 0)
+            let target = window(targetManager, x: 950)
+            defer { source.window?.close(); target.window?.close() }
+            let targetList = target.sidebar.list
+            targetList.reload(animated: false)
+            targetList.layoutSubtreeIfNeeded()
+            let point = middle("group:Reading", in: targetList, window: try #require(target.window))
+            source.sidebar.list.mark(pages: [run.parent, run.child, run.grandchild])
+
+            #expect(drag(source.sidebar.list, "tab:J", to: point))
+            expectNestedRunInside(group, after: before, run: (run.parent, run.child, run.grandchild), open: true, in: targetManager)
+
+            target.sidebarUndo.undo()
+            #expect(sourceManager.tabs(in: personal).map(\.id)
+                    == [run.parent.id, run.child.id, run.grandchild.id, run.sibling.id])
+            #expect(targetManager.tabs(inGroup: group).map(\.id) == before)
+            #expect(targetManager.group(group)?.isOpen == true, "the open group stays open")
+        }
+    }
+
+    /// A run let go on the short line below the open group's last member, set in to the group's own level, joins as
+    /// the group's last member.
+    @Test func aNestedRunDroppedOnAGroupsInsertionLineFromAnotherWindowLandsInside() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Group line run target").id
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let run = makeNestedRun(sourceManager, in: personal)
+            let group = try #require(makeTitledGroup(targetManager, in: other, name: "Reading"))
+            targetManager.setGroupOpen(group, true)
+            let before = targetManager.tabs(inGroup: group).map(\.id)
+            let source = window(sourceManager, x: 0)
+            let target = window(targetManager, x: 950)
+            defer { source.window?.close(); target.window?.close() }
+            let targetList = target.sidebar.list
+            targetList.reload(animated: false)
+            targetList.layoutSubtreeIfNeeded()
+            let point = belowSetIn("tab:Two", groupRow: "group:Reading", in: targetList,
+                                   window: try #require(target.window))
+            source.sidebar.list.mark(pages: [run.parent, run.child, run.grandchild])
+
+            #expect(drag(source.sidebar.list, "tab:J", to: point))
+            expectNestedRunInside(group, after: before, run: (run.parent, run.child, run.grandchild), open: true, in: targetManager)
+
+            target.sidebarUndo.undo()
+            #expect(sourceManager.tabs(in: personal).map(\.id)
+                    == [run.parent.id, run.child.id, run.grandchild.id, run.sibling.id])
+            #expect(targetManager.tabs(inGroup: group).map(\.id) == before)
+            #expect(targetManager.group(group)?.isOpen == true)
+        }
+    }
+
+    /// Undo after the cross-window landing: one step restores the source run and the group's own members.
+    @Test func undoAfterANestedRunLandsInAGroupRestoresTheSourceAndTheGroup() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Undo group run target").id
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let run = makeNestedRun(sourceManager, in: personal)
+            let group = try #require(makeTitledGroup(targetManager, in: other, name: "Reading"))
+            let before = targetManager.tabs(inGroup: group).map(\.id)
+            let oldOrder = targetManager.tabs(in: other).map(\.id)
+            let source = window(sourceManager, x: 0)
+            let target = window(targetManager, x: 950)
+            defer { source.window?.close(); target.window?.close() }
+            let point = middle("group:Reading", in: target.sidebar.list, window: try #require(target.window))
+            source.sidebar.list.mark(pages: [run.parent, run.child, run.grandchild])
+
+            #expect(drag(source.sidebar.list, "tab:J", to: point))
+            #expect(targetManager.tabs(inGroup: group).count == before.count + 3)
+
+            target.sidebarUndo.undo()
+            #expect(sourceManager.tabs(in: personal).map(\.id)
+                    == [run.parent.id, run.child.id, run.grandchild.id, run.sibling.id])
+            #expect(sourceManager.tab(with: run.child.id)?.parentID == run.parent.id)
+            #expect(sourceManager.tab(with: run.grandchild.id)?.parentID == run.child.id)
+            #expect(targetManager.tabs(inGroup: group).map(\.id) == before)
+            #expect(targetManager.tabs(in: other).map(\.id) == oldOrder)
+            #expect(targetManager.group(group)?.isOpen == false)
         }
     }
 

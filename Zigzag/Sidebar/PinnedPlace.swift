@@ -331,18 +331,23 @@ struct PinnedPlace: Equatable {
             let index = current.index(beside: anchor, after: false, without: current.moving(item))
             let beside = SidebarDrop(section: .bookmarks, index: index, folder: drop.folder,
                                      place: .gap(above: nil, below: anchor, depth: 0))
-            guard let next = current.moved(item, to: beside) else { continue }
-            current = next
-            changed = true
+            if let next = current.moved(item, to: beside) {
+                current = next
+                changed = true
+            }
+            // Already where the set wants it: the rest still go beside this row, not the one before it.
             anchor = item
         }
+        // The rows below go just after the dragged row, nearest first, however far the rows above moved the anchor.
+        anchor = dragged
         for item in after {
             let index = current.index(beside: anchor, after: true, without: current.moving(item))
             let beside = SidebarDrop(section: .bookmarks, index: index, folder: drop.folder,
                                      place: .gap(above: anchor, below: nil, depth: 0))
-            guard let next = current.moved(item, to: beside) else { continue }
-            current = next
-            changed = true
+            if let next = current.moved(item, to: beside) {
+                current = next
+                changed = true
+            }
             anchor = item
         }
         return changed ? current : nil

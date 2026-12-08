@@ -2522,8 +2522,9 @@ final class TouchListHost: SidebarListDelegate {
                           group: UUID?, parent: UUID?) -> Bool { false }
     func listFavoriteTabInWindow(_ tab: Tab, controller: BrowserWindowController) -> Bool { false }
     func listMovePinned(_ item: SidebarItem, to drop: SidebarDrop, in spaceID: UUID) {}
-    func listMovePicked(_ items: [SidebarItem], around dragged: SidebarItem, to drop: SidebarDrop, in spaceID: UUID) {}
-    func listMovePickedToSpace(_ items: [SidebarItem], spaceID: UUID) {}
+    func listMovePicked(_ items: [SidebarItem], around dragged: SidebarItem, to drop: SidebarDrop, in spaceID: UUID, from originSpace: UUID?) {}
+    func listMovePickedToSpace(_ items: [SidebarItem], spaceID: UUID, from originSpace: UUID?,
+                               at index: Int, select: Bool, expandingRuns: Bool) {}
     func listMovePinnedToWindow(_ bookmarkID: UUID, controller: BrowserWindowController, to drop: SidebarDrop?, at screenPoint: NSPoint) -> NSView? { nil }
     func listMoveBookmark(_ id: UUID, to index: Int, in spaceID: UUID) {}
     func listDragOverFavorites(at windowPoint: NSPoint?, carrying: TabManager.SplitSide?) -> Bool { false }

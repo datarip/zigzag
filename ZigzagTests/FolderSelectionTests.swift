@@ -77,6 +77,99 @@ struct FolderSelectionTests {
         }
     }
 
+    /// A ⇧-click over a range where every row is already picked clears the range, and an anchor outside it starts the
+    /// next ⇧-click from where it was.
+    @Test func shiftClickingAMarkedRowRangeAgainClearsIt() throws {
+        let tree = PinnedDropFixture.standard()
+        let all = tree.rows.map(\.item)
+        let empty = SidebarItem.folder(try tree.folderID("Empty"))
+        let f = SidebarItem.bookmark(try tree.pageID("F"))
+        let marked = SidebarListView.markedRows([], clicking: f, anchor: empty, extending: true,
+                                                all: all, folders: tree.folders)
+        #expect(!marked.isEmpty)
+        let cleared = SidebarListView.markedRows(marked, clicking: f, anchor: empty, extending: true,
+                                                 all: all, folders: tree.folders)
+        #expect(cleared.isEmpty)
+    }
+
+    /// A ⇧-click over a range with some rows already picked marks the whole range, and drops nothing from it.
+    @Test func shiftClickingAPartlyMarkedRowRangeCompletesIt() throws {
+        let tree = PinnedDropFixture.standard()
+        let all = tree.rows.map(\.item)
+        let empty = SidebarItem.folder(try tree.folderID("Empty"))
+        let work = SidebarItem.folder(try tree.folderID("Work"))
+        let reading = SidebarItem.folder(try tree.folderID("Reading"))
+        let shut = SidebarItem.folder(try tree.folderID("Shut"))
+        let f = SidebarItem.bookmark(try tree.pageID("F"))
+        let marked = SidebarListView.markedRows([shut], clicking: f, anchor: empty, extending: true,
+                                                all: all, folders: tree.folders)
+        #expect(marked == [empty, work, reading, shut, f])
+    }
+
+    /// Clearing a nested range leaves no child marked, and keeps a picked row from outside the range.
+    @Test func aNestedRowRangeClearsWithoutLeavingChildrenMarked() {
+        let parent = UUID(), child = UUID(), grandchild = UUID(), sibling = UUID()
+        let all: [SidebarItem] = [.tab(parent), .tab(child), .tab(grandchild), .tab(sibling)]
+        let nested: [UUID: Set<UUID>] = [parent: [child, grandchild], child: [grandchild]]
+        let marked = SidebarListView.markedRows([.tab(sibling)], clicking: .tab(grandchild), anchor: .tab(parent),
+                                                extending: true, all: all, folders: [], nested: nested)
+        #expect(marked == all)
+        let cleared = SidebarListView.markedRows(marked, clicking: .tab(grandchild), anchor: .tab(parent),
+                                                 extending: true, all: all, folders: [], nested: nested)
+        #expect(cleared == [.tab(sibling)])
+        for item in [SidebarItem.tab(parent), .tab(child), .tab(grandchild)] {
+            #expect(!cleared.contains(item))
+        }
+    }
+
+    /// A second ⇧-click on the top of a nested run clears the run too, not the parent alone.
+    @Test func aNestedRowRangeClearsFromItsTop() {
+        let parent = UUID(), child = UUID(), grandchild = UUID(), sibling = UUID()
+        let all: [SidebarItem] = [.tab(parent), .tab(child), .tab(grandchild), .tab(sibling)]
+        let nested: [UUID: Set<UUID>] = [parent: [child, grandchild], child: [grandchild]]
+        let marked = SidebarListView.markedRows([.tab(sibling)], clicking: .tab(grandchild), anchor: .tab(parent),
+                                                extending: true, all: all, folders: [], nested: nested)
+        #expect(marked == all)
+        let cleared = SidebarListView.markedRows(marked, clicking: .tab(parent), anchor: .tab(parent),
+                                                 extending: true, all: all, folders: [], nested: nested)
+        #expect(cleared == [.tab(sibling)])
+    }
+
+    /// A range through a folder and a tab group clears both as one row each: their children were carried, not picked.
+    @Test func aFolderAndGroupRangeClearsAsOne() {
+        let pageA = UUID(), pageB = UUID()
+        var work = BookmarkFolder(name: "Work", bookmarkIDs: [pageA])
+        work.isOpen = true
+        var docs = BookmarkFolder(name: "Docs", bookmarkIDs: [pageB])
+        docs.parentID = work.id
+        docs.isOpen = true
+        let group = UUID(), t1 = UUID(), t2 = UUID()
+        let all: [SidebarItem] = [.folder(work.id), .bookmark(pageA), .folder(docs.id), .bookmark(pageB),
+                                  .tabGroup(group), .tab(t1), .tab(t2)]
+        let folders = [work, docs]
+        let groups = [group: Set([t1, t2])]
+        let marked = SidebarListView.markedRows([], clicking: .tab(t2), anchor: .folder(work.id), extending: true,
+                                                all: all, folders: folders, groups: groups)
+        #expect(marked == [.folder(work.id), .tabGroup(group)])
+        let cleared = SidebarListView.markedRows(marked, clicking: .tab(t2), anchor: .folder(work.id),
+                                                 extending: true, all: all, folders: folders, groups: groups)
+        #expect(cleared.isEmpty)
+    }
+
+    /// ⌘⇧-click adds the range and never clears it, even when every row is already picked.
+    @Test func commandShiftClickingARowRangeStaysAdditive() throws {
+        let tree = PinnedDropFixture.standard()
+        let all = tree.rows.map(\.item)
+        let empty = SidebarItem.folder(try tree.folderID("Empty"))
+        let f = SidebarItem.bookmark(try tree.pageID("F"))
+        let marked = SidebarListView.markedRows([], clicking: f, anchor: empty, extending: true,
+                                                all: all, folders: tree.folders, additive: true)
+        #expect(!marked.isEmpty)
+        let again = SidebarListView.markedRows(marked, clicking: f, anchor: empty, extending: true,
+                                               all: all, folders: tree.folders, additive: true)
+        #expect(again == marked)
+    }
+
     /// Around the row under the pointer: the rows above it, nearest first, and the rows below, nearest first.
     @Test func theRowsAroundThePrimaryKeepTheirOrder() throws {
         let tree = PinnedDropFixture.standard()
@@ -244,7 +337,7 @@ struct FolderRowClickTests {
         func listAsOne(_ name: String, _ body: @escaping () -> Void) { body() }
         func listMoveBookmark(_ id: UUID, to index: Int, in spaceID: UUID, folder: UUID?) {}
         func listMovePinned(_ item: SidebarItem, to drop: SidebarDrop, in spaceID: UUID) {}
-        func listMovePicked(_ items: [SidebarItem], around dragged: SidebarItem, to drop: SidebarDrop, in spaceID: UUID) {}
+        func listMovePicked(_ items: [SidebarItem], around dragged: SidebarItem, to drop: SidebarDrop, in spaceID: UUID, from originSpace: UUID?) {}
         func listMoveFolder(_ id: UUID, to index: Int, in spaceID: UUID, parent: UUID?) {}
         func listHover(_ tab: Tab?, row: NSView?, bookmark: Bookmark?) {}
         func listMenu(for item: SidebarItem) -> NSMenu? { rowMenu }

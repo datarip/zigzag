@@ -769,3 +769,1307 @@ extension SidebarCardDragTests {
     }
 
 }
+
+
+extension SidebarCardDragTests {
+    /// Two windows side by side, far enough apart that a point over one is not over the other.
+    private func crossWindow(_ manager: TabManager, at x: CGFloat) -> BrowserWindowController {
+        let frame = NSRect(x: x, y: 0, width: 700, height: 700)
+        let controller = BrowserWindowController(tabManager: manager, frame: frame)
+        controller.window?.setFrame(frame, display: false)
+        controller.window?.orderFront(nil)
+        controller.sidebar.list.reload(animated: false)
+        controller.sidebar.layoutSubtreeIfNeeded()
+        return controller
+    }
+
+    private func middleOf(_ view: NSView, in window: NSWindow) -> NSPoint {
+        window.convertPoint(toScreen: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
+    }
+
+    private func profileSheets(_ controller: BrowserWindowController) -> [ConfirmSheet] {
+        controller.root.overlay.subviews.compactMap { $0 as? ConfirmSheet }
+    }
+
+    private func tabRowName(_ list: SidebarListView) -> String? {
+        rows(list).keys.first { $0.hasPrefix("tab:") }
+    }
+
+    /// A favorite card dragged to another profile's Favorites becomes that profile's favorite, where the card was.
+    @Test func aFavoriteCardMovesToAnotherWindowsFavorites() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let profile = Library.shared.addProfile(name: "Other favorites")
+            let other = Library.shared.addSpace(name: "Other favorites space", profile: profile.id).id
+            let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/fav")!, title: "Fav",
+                                                      in: Library.shared.profileID(ofSpace: personal))
+            let targetFav = Library.shared.addFavorite(url: URL(string: "https://example.com/target")!, title: "Target", in: profile.id)
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = crossWindow(sourceManager, at: 0)
+            let target = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); target.window?.close() }
+            let tile = try #require(target.sidebar.favorites.tile(for: targetFav.id))
+            let point = middleOf(tile, in: try #require(target.window))
+            _ = source.sidebar.favorites.onDragMove?(favorite, point)
+            #expect(target.sidebar.favorites.isDropTarget, "the target grid takes the card")
+            _ = source.sidebar.favorites.onDrop?(favorite, point)
+            let shown = profileSheets(target)
+            #expect(shown.count == 1, "one profile question, got \(shown.count)")
+            shown.first?.debugConfirm()
+            #expect(Library.shared.favorites(in: profile.id).contains { $0.id == favorite.id }, "the favorite is the other profile's now")
+            #expect(target.sidebar.favorites.tileIDs.contains(favorite.id), "its card is in the other grid")
+        }
+    }
+
+    /// A tab that crosses another window's empty favorite slot and is let go among its tabs leaves no placeholder.
+    @Test func aTabDroppedInAnotherWindowsTabsLeavesNoFavoritePlaceholder() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Other empty favorites").id
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            _ = try #require(sourceManager.newTab(url: URL(string: "https://example.com/one")!, spaceID: personal, select: false))
+            let existing = try #require(targetManager.newTab(url: URL(string: "https://example.com/existing")!, spaceID: other, select: false))
+            let source = crossWindow(sourceManager, at: 0)
+            let target = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); target.window?.close() }
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            target.sidebar.list.reload(animated: false)
+            target.sidebar.list.layoutSubtreeIfNeeded()
+            let favorites = target.sidebar.favorites
+            favorites.layoutSubtreeIfNeeded()
+            let slot = middleOf(favorites, in: try #require(target.window))
+            let targetRow = try #require(target.sidebar.list.tabRow(existing.id))
+            let tabs = middleOf(targetRow, in: try #require(target.window))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            let name = try #require(tabRowName(source.sidebar.list))
+            #expect(source.sidebar.list.debugBeginDrag(name))
+            finger.move(to: slot)
+            #expect(favorites.hasReservedSlot, "the empty slot opened under the tab")
+            finger.release(at: tabs)
+            #expect(!favorites.hasReservedSlot, "the placeholder went with the drop")
+            #expect(!favorites.isDropTarget, "the grid is not left lit")
+        }
+    }
+
+    /// A pinned tile to another profile's pinned tiles asks the profile question once.
+    @Test func aPinnedTileAcrossProfilesAsksOneProfileQuestion() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let personal = Library.shared.spaces[0].id
+            let profile = Library.shared.addProfile(name: "Tile other")
+            let other = Library.shared.addSpace(name: "Tile other space", profile: profile.id).id
+            let f = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/f")!, title: "F", to: personal))
+            let g = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/g")!, title: "G", to: other))
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = crossWindow(sourceManager, at: 0)
+            let target = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); target.window?.close() }
+            source.reloadPinnedTiles()
+            target.reloadPinnedTiles()
+            source.sidebar.layoutSubtreeIfNeeded()
+            target.sidebar.layoutSubtreeIfNeeded()
+            let tile = try #require(target.sidebar.pinnedTiles.tile(for: g.id))
+            let frame = tile.convert(tile.bounds, to: nil)
+            // The tile's leading edge is the gap before it, not its middle: this is a move, not a split.
+            let point = try #require(target.window).convertPoint(toScreen: NSPoint(x: frame.minX + 2, y: frame.midY))
+            _ = source.sidebar.pinnedTiles.onDragMove?(f, point)
+            #expect(target.sidebar.pinnedTiles.isDropTarget, "the target tiles take it")
+            _ = source.sidebar.pinnedTiles.onDrop?(f, point)
+            let shown = profileSheets(target)
+            #expect(shown.count == 1, "one profile question, got \(shown.count)")
+            shown.first?.debugConfirm()
+            #expect(profileSheets(target).allSatisfy { $0 === shown.first }, "no second question")
+            #expect(Library.shared.spaceID(ofBookmark: f.id) == other, "F moved to the other space")
+        }
+    }
+
+    /// A favourite card from this window onto a pinned tile offers the split and lands it as one, one undo.
+    @Test func aFavoriteCardOntoASinglePinnedTileMakesASplitInItsOwnWindow() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let space = Library.shared.spaces[0].id
+            let profile = Library.shared.profileID(ofSpace: space)
+            let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/fav-tile")!, title: "Fav", in: profile)
+            let g = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/g-tile")!, title: "G", to: space))
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            controller.reloadPinnedTiles()
+            controller.sidebar.layoutSubtreeIfNeeded()
+            let tile = try #require(controller.sidebar.pinnedTiles.tile(for: g.id))
+            let point = middleOf(tile, in: try #require(controller.window))
+            let grid = controller.sidebar.favorites
+            _ = grid.onDragMove?(favorite, point)
+            #expect(controller.sidebar.pinnedTiles.splitTarget?.id == g.id, "the tile offers the split")
+            _ = grid.onDrop?(favorite, point)
+            #expect(Library.shared.pinnedSplit(containing: g.id)?.ids.contains(favorite.id) == true,
+                    "the favorite landed in the split")
+            #expect(!Library.shared.isFavorite(favorite.id), "it was pinned into the space")
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.isFavorite(favorite.id), "one undo puts the favorite back")
+            #expect(Library.shared.pinnedSplit(containing: g.id)?.ids.contains(favorite.id) != true)
+        }
+    }
+
+    /// A regular tab onto another window's pinned tile makes the split its ring offered.
+    @Test func aTabOntoAnotherWindowsPinnedTileMakesASplit() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let personal = Library.shared.spaces[0].id
+            let profile = Library.shared.addProfile(name: "Split tile other")
+            let other = Library.shared.addSpace(name: "Split tile other space", profile: profile.id).id
+            let g = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/g")!, title: "G", to: other))
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let tab = try #require(sourceManager.newTab(url: URL(string: "https://example.com/one")!, spaceID: personal, select: false))
+            _ = Library.shared.addFavorite(url: URL(string: "https://example.com/fav")!, title: "Fav", in: profile.id)
+            let source = crossWindow(sourceManager, at: 0)
+            let target = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); target.window?.close() }
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            target.reloadPinnedTiles()
+            target.sidebar.layoutSubtreeIfNeeded()
+            let tile = try #require(target.sidebar.pinnedTiles.tile(for: g.id))
+            let point = middleOf(tile, in: try #require(target.window))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            let name = try #require(tabRowName(source.sidebar.list))
+            #expect(source.sidebar.list.debugBeginDrag(name))
+            finger.move(to: point)
+            #expect(target.sidebar.pinnedTiles.splitTarget != nil, "the tile offers the split")
+            finger.release(at: point)
+            #expect(source.sidebar.list.marked.isEmpty, "the moved rows let their marks go")
+            let shown = profileSheets(target)
+            #expect(shown.count == 1, "one profile question, got \(shown.count)")
+            shown.first?.debugConfirm()
+            let bookmarkID = try #require(tab.bookmarkID)
+            #expect(Library.shared.pinnedSplit(containing: g.id)?.ids.contains(bookmarkID) == true,
+                    "the tab landed in the split")
+        }
+    }
+
+    /// A pinned row inside a folder, let go on another window's pinned tile, moves there and splits with it.
+    @Test func aPinnedRowOntoAnotherWindowsPinnedTileMovesAndSplits() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let personal = Library.shared.spaces[0].id
+            let profile = Library.shared.addProfile(name: "Folder row other")
+            let other = Library.shared.addSpace(name: "Folder row other space", profile: profile.id).id
+            let a = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/a")!, title: "A", to: personal))
+            _ = try #require(Library.shared.addFolder(named: "Work", with: [a.id], in: personal))
+            let g = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/g")!, title: "G", to: other))
+            _ = Library.shared.addFavorite(url: URL(string: "https://example.com/fav")!, title: "Fav", in: profile.id)
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = crossWindow(sourceManager, at: 0)
+            let target = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); target.window?.close() }
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            target.reloadPinnedTiles()
+            target.sidebar.layoutSubtreeIfNeeded()
+            let tile = try #require(target.sidebar.pinnedTiles.tile(for: g.id))
+            let point = middleOf(tile, in: try #require(target.window))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            #expect(source.sidebar.list.debugBeginDrag("pin:A"))
+            finger.move(to: point)
+            #expect(target.sidebar.pinnedTiles.splitTarget != nil, "the tile offers the split")
+            finger.release(at: point)
+            let shown = profileSheets(target)
+            #expect(shown.count == 1, "one profile question, got \(shown.count)")
+            shown.first?.debugConfirm()
+            #expect(Library.shared.spaceID(ofBookmark: a.id) == other, "A moved to the other space")
+            #expect(Library.shared.pinnedSplit(containing: g.id)?.ids.contains(a.id) == true, "A landed in the split")
+        }
+    }
+
+    /// A favorite card onto a single pinned tile offers the split and lands it as one.
+    @Test func aFavoriteOntoASinglePinnedTileMakesASplit() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let personal = Library.shared.spaces[0].id
+            let profile = Library.shared.addProfile(name: "Fav tile other")
+            let other = Library.shared.addSpace(name: "Fav tile other space", profile: profile.id).id
+            let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/fav")!, title: "Fav",
+                                                      in: Library.shared.profileID(ofSpace: personal))
+            let g = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/g")!, title: "G", to: other))
+            _ = Library.shared.addFavorite(url: URL(string: "https://example.com/target")!, title: "Target", in: profile.id)
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = crossWindow(sourceManager, at: 0)
+            let target = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); target.window?.close() }
+            target.reloadPinnedTiles()
+            target.sidebar.layoutSubtreeIfNeeded()
+            let tile = try #require(target.sidebar.pinnedTiles.tile(for: g.id))
+            let point = middleOf(tile, in: try #require(target.window))
+            _ = source.sidebar.favorites.onDragMove?(favorite, point)
+            #expect(target.sidebar.pinnedTiles.splitTarget != nil, "the tile offers the split")
+            _ = source.sidebar.favorites.onDrop?(favorite, point)
+            let shown = profileSheets(target)
+            #expect(shown.count == 1, "one profile question, got \(shown.count)")
+            shown.first?.debugConfirm()
+            #expect(Library.shared.pinnedSplit(containing: g.id)?.ids.contains(favorite.id) == true,
+                    "the favorite landed in the split")
+            #expect(!Library.shared.isFavorite(favorite.id), "the favorite was pinned into the space")
+        }
+    }
+}
+
+extension SidebarCardDragTests {
+    /// A selected tab from the right window, dropped on the left window's Favorites. It becomes a favorite there.
+    @Test func aTabFromTheRightWindowBecomesAFavoriteOnTheLeft() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let profile = Library.shared.addProfile(name: "Right to left favorite")
+            let other = Library.shared.addSpace(name: "Right to left source", profile: profile.id).id
+            let targetProfile = Library.shared.profileID(ofSpace: personal)
+            _ = Library.shared.addFavorite(url: URL(string: "https://example.com/target")!, title: "Target", in: targetProfile)
+            let targetManager = TabManager(spaceID: personal)
+            let sourceManager = TabManager(spaceID: other)
+            defer { targetManager.invalidate(); sourceManager.invalidate() }
+            let tab = try #require(sourceManager.newTab(url: URL(string: "https://example.com/x1")!,
+                                                        spaceID: other, select: true))
+            let target = crossWindow(targetManager, at: 0)
+            let source = crossWindow(sourceManager, at: 720)
+            defer { target.window?.close(); source.window?.close() }
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            target.sidebar.layoutSubtreeIfNeeded()
+            let favoriteTile = try #require(target.sidebar.favorites.tileIDs.first.flatMap { target.sidebar.favorites.tile(for: $0) })
+            let targetPoint = middleOf(favoriteTile, in: try #require(target.window))
+            let point = try #require(source.window).convertPoint(fromScreen: targetPoint)
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            let name = try #require(tabRowName(source.sidebar.list))
+            #expect(source.sidebar.list.debugBeginDrag(name))
+            finger.move(to: point)
+            #expect(target.sidebar.favorites.isDropTarget, "the favorites grid takes the tab")
+            finger.release(at: point)
+            let shown = profileSheets(target)
+            #expect(shown.count == 1, "one profile question, got \(shown.count)")
+            shown.first?.debugConfirm()
+            #expect(tab.bookmarkID.flatMap(Library.shared.isFavorite) == true, "the tab is a favorite")
+            #expect(Library.shared.favorites(in: targetProfile).contains { $0.id == tab.bookmarkID })
+            #expect(!targetManager.tabs(in: personal).contains { $0 === tab }, "not a regular tab")
+        }
+    }
+
+    /// A selected tab from the right window, dropped on the left window's pinned tile. It becomes a tile there.
+    @Test func aTabFromTheRightWindowBecomesATileOnTheLeft() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let personal = Library.shared.spaces[0].id
+            let profile = Library.shared.addProfile(name: "Right to left tile")
+            let other = Library.shared.addSpace(name: "Right to left tile source", profile: profile.id).id
+            let targetProfile = Library.shared.profileID(ofSpace: personal)
+            _ = Library.shared.addFavorite(url: URL(string: "https://example.com/fav")!, title: "Fav", in: targetProfile)
+            let g = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/g")!, title: "G", to: personal))
+            let targetManager = TabManager(spaceID: personal)
+            let sourceManager = TabManager(spaceID: other)
+            defer { targetManager.invalidate(); sourceManager.invalidate() }
+            let tab = try #require(sourceManager.newTab(url: URL(string: "https://example.com/x1")!,
+                                                        spaceID: other, select: true))
+            let target = crossWindow(targetManager, at: 0)
+            let source = crossWindow(sourceManager, at: 720)
+            defer { target.window?.close(); source.window?.close() }
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            target.reloadPinnedTiles()
+            target.sidebar.layoutSubtreeIfNeeded()
+            let tile = try #require(target.sidebar.pinnedTiles.tile(for: g.id))
+            let targetPoint = middleOf(tile, in: try #require(target.window))
+            let point = try #require(source.window).convertPoint(fromScreen: targetPoint)
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            let name = try #require(tabRowName(source.sidebar.list))
+            #expect(source.sidebar.list.debugBeginDrag(name))
+            finger.move(to: point)
+            #expect(target.sidebar.pinnedTiles.isDropTarget, "the pinned tiles take the tab")
+            finger.release(at: point)
+            let shown = profileSheets(target)
+            #expect(shown.count == 1, "one profile question, got \(shown.count)")
+            shown.first?.debugConfirm()
+            let bookmarkID = try #require(tab.bookmarkID)
+            #expect(Library.shared.spaceID(ofBookmark: bookmarkID) == personal, "the tab is pinned in the target space")
+            #expect(target.sidebar.pinnedTiles.tileIDs.contains(bookmarkID), "it is a tile there")
+            #expect(!targetManager.tabs(in: personal).contains { $0 === tab }, "not a regular tab")
+        }
+    }
+}
+
+extension SidebarCardDragTests {
+    /// A local file tab from the right window, dropped on the left window's Favorites. A local page is a page too.
+    @Test func aFileTabFromTheRightWindowBecomesAFavoriteOnTheLeft() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let profile = Library.shared.addProfile(name: "Right to left file favorite")
+            let other = Library.shared.addSpace(name: "Right to left file source", profile: profile.id).id
+            let targetProfile = Library.shared.profileID(ofSpace: personal)
+            _ = Library.shared.addFavorite(url: URL(string: "https://example.com/target")!, title: "Target", in: targetProfile)
+            let page = FileManager.default.temporaryDirectory.appendingPathComponent("zz-right-left-x1.html")
+            try "<!doctype html><html><head><title>X1</title></head><body>X1</body></html>".write(to: page, atomically: true, encoding: .utf8)
+            defer { try? FileManager.default.removeItem(at: page) }
+            let targetManager = TabManager(spaceID: personal)
+            let sourceManager = TabManager(spaceID: other)
+            defer { targetManager.invalidate(); sourceManager.invalidate() }
+            let tab = try #require(sourceManager.newTab(url: page, spaceID: other, select: true))
+            #expect(tab.url?.isFileURL == true)
+            let target = crossWindow(targetManager, at: 0)
+            let source = crossWindow(sourceManager, at: 720)
+            defer { target.window?.close(); source.window?.close() }
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            target.sidebar.layoutSubtreeIfNeeded()
+            let favoriteTile = try #require(target.sidebar.favorites.tileIDs.first.flatMap { target.sidebar.favorites.tile(for: $0) })
+            let targetPoint = middleOf(favoriteTile, in: try #require(target.window))
+            let point = try #require(source.window).convertPoint(fromScreen: targetPoint)
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            let name = try #require(tabRowName(source.sidebar.list))
+            #expect(source.sidebar.list.debugBeginDrag(name))
+            finger.move(to: point)
+            #expect(target.sidebar.favorites.isDropTarget, "the favorites grid takes the tab")
+            finger.release(at: point)
+            let shown = profileSheets(target)
+            #expect(shown.count == 1, "one profile question, got \(shown.count)")
+            shown.first?.debugConfirm()
+            #expect(tab.bookmarkID.flatMap(Library.shared.isFavorite) == true, "the file tab is a favorite")
+            #expect(!targetManager.tabs(in: personal).contains { $0 === tab }, "not a regular tab")
+        }
+    }
+}
+
+extension SidebarCardDragTests {
+    /// A panel in front of the target, as the drag's carried copy is, must not hide the window behind it.
+    @Test func aPanelBeforeTheTargetDoesNotHideIt() throws {
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let controller = crossWindow(manager, at: 0)
+        defer { controller.window?.close() }
+        controller.window?.orderFront(nil)
+        controller.sidebar.layoutSubtreeIfNeeded()
+        let window = try #require(controller.window)
+        let screen = window.convertPoint(toScreen: controller.sidebar.list.convert(NSPoint(x: 60, y: 60), to: nil))
+        let panel = NSPanel(contentRect: NSRect(x: screen.x - 20, y: screen.y - 20, width: 40, height: 40),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .red
+        panel.contentView = NSView()
+        panel.level = .floating
+        panel.ignoresMouseEvents = true
+        panel.orderFront(nil)
+        defer { panel.orderOut(nil) }
+        #expect(SidebarListView.list(at: screen, in: [panel, window])?.0 === controller)
+    }
+}
+
+extension SidebarCardDragTests {
+    /// The target's shape in the report: a folder at the top and tiles beside it. The source page is filed in another
+    /// window's folder.
+    private struct TileTarget {
+        let space: UUID
+        let a: Bookmark, b: Bookmark, f: Bookmark, g: Bookmark
+        let work: BookmarkFolder
+    }
+
+    private func makeTileTarget() throws -> TileTarget {
+        let space = Library.shared.spaces[0].id
+        func page(_ title: String) throws -> Bookmark {
+            try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/tiles/\(title)")!, title: title, to: space))
+        }
+        let a = try page("A"), b = try page("B"), f = try page("F"), g = try page("G")
+        let work = try #require(Library.shared.addFolder(named: "Work", with: [a.id, b.id], in: space))
+        return TileTarget(space: space, a: a, b: b, f: f, g: g, work: work)
+    }
+
+    private func makeAwayPage(in space: UUID, _ title: String) throws -> Bookmark {
+        try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/away/\(title)")!, title: title, to: space))
+    }
+
+    /// The point at the leading edge of a tile, in screen points.
+    private func leadingEdge(of tile: NSView, in window: NSWindow) -> NSPoint {
+        window.convertPoint(toScreen: tile.convert(NSPoint(x: 2, y: tile.bounds.midY), to: nil))
+    }
+
+    /// The point at the lower right of a tile's row, after it, in screen points.
+    private func lowerEdge(of tile: NSView, in window: NSWindow) -> NSPoint {
+        window.convertPoint(toScreen: tile.convert(NSPoint(x: tile.bounds.maxX - 2, y: tile.bounds.maxY - 1), to: nil))
+    }
+
+    /// P1 from Other's Away folder, dropped at the gap before the second tile: it must become a tile at that slot.
+    @Test func aPinnedPageFromAFolderLandsAtTheTileSlot() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let target = try makeTileTarget()
+            let other = Library.shared.addSpace(name: "Other away").id
+            let p1 = try makeAwayPage(in: other, "P1"), p2 = try makeAwayPage(in: other, "P2")
+            _ = try #require(Library.shared.addFolder(named: "Away", with: [p1.id, p2.id], in: other))
+            let sourceManager = TabManager(spaceID: other)
+            let targetManager = TabManager(spaceID: target.space)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = crossWindow(sourceManager, at: 0)
+            let targetWindow = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); targetWindow.window?.close() }
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            targetWindow.reloadPinnedTiles()
+            targetWindow.sidebar.layoutSubtreeIfNeeded()
+            let grid = targetWindow.sidebar.pinnedTiles
+            let second = try #require(grid.tile(for: target.g.id))
+            let point = leadingEdge(of: second, in: try #require(targetWindow.window))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            #expect(source.sidebar.list.debugBeginDrag("pin:P1"))
+            finger.move(to: point)
+            #expect(grid.isDropTarget, "the tile row takes the point at the gap")
+            #expect(grid.dropIndex == 1)
+            finger.release(at: point)
+            targetWindow.sidebar.layoutSubtreeIfNeeded()
+            #expect(Library.shared.spaceID(ofBookmark: p1.id) == target.space, "P1 moved to the target space")
+            #expect(Library.shared.folderID(containing: p1.id) == nil, "P1 is in no folder")
+            #expect(grid.tileIDs == [target.f.id, p1.id, target.g.id], "P1 is the tile at the gap, got \(grid.tileIDs)")
+            #expect(Library.shared.folder(target.work.id)?.bookmarkIDs == [target.a.id, target.b.id], "Work keeps its pages")
+        }
+    }
+
+    /// P2 dropped at the lower edge of the last tile still lands at the end of the tile row.
+    @Test func aPinnedPageDroppedAtTheBottomOfTheTileRowStaysATile() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let target = try makeTileTarget()
+            let other = Library.shared.addSpace(name: "Other bottom").id
+            let p2 = try makeAwayPage(in: other, "P2")
+            _ = try #require(Library.shared.addFolder(named: "Away", with: [p2.id], in: other))
+            let sourceManager = TabManager(spaceID: other)
+            let targetManager = TabManager(spaceID: target.space)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = crossWindow(sourceManager, at: 0)
+            let targetWindow = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); targetWindow.window?.close() }
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            targetWindow.reloadPinnedTiles()
+            targetWindow.sidebar.layoutSubtreeIfNeeded()
+            let grid = targetWindow.sidebar.pinnedTiles
+            let last = try #require(grid.tile(for: target.g.id))
+            let point = lowerEdge(of: last, in: try #require(targetWindow.window))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            #expect(source.sidebar.list.debugBeginDrag("pin:P2"))
+            finger.move(to: point)
+            #expect(grid.isDropTarget)
+            #expect(grid.dropIndex == 2)
+            finger.release(at: point)
+            targetWindow.sidebar.layoutSubtreeIfNeeded()
+            #expect(Library.shared.spaceID(ofBookmark: p2.id) == target.space)
+            #expect(Library.shared.folderID(containing: p2.id) == nil)
+            #expect(grid.tileIDs == [target.f.id, target.g.id, p2.id], "P2 stays a tile at the end, got \(grid.tileIDs)")
+        }
+    }
+
+    /// P3 dropped just below the tiles and above the space name still lands at the end of the tile row.
+    @Test func aPinnedPageDroppedInTheGapBelowTheTilesStaysATile() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let target = try makeTileTarget()
+            let other = Library.shared.addSpace(name: "Other below").id
+            let p3 = try makeAwayPage(in: other, "P3")
+            _ = try #require(Library.shared.addFolder(named: "Away", with: [p3.id], in: other))
+            let sourceManager = TabManager(spaceID: other)
+            let targetManager = TabManager(spaceID: target.space)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = crossWindow(sourceManager, at: 0)
+            let targetWindow = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); targetWindow.window?.close() }
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            targetWindow.reloadPinnedTiles()
+            targetWindow.sidebar.layoutSubtreeIfNeeded()
+            let grid = targetWindow.sidebar.pinnedTiles
+            let window = try #require(targetWindow.window)
+            let gridFrame = grid.convert(grid.bounds, to: nil)
+            // Below the grid's old band by a few points, and still above the space's name.
+            let lastTile = try #require(grid.tile(for: target.g.id))
+            let x = lastTile.convert(NSPoint(x: lastTile.bounds.maxX - 2, y: 0), to: nil).x
+            let point = window.convertPoint(toScreen: NSPoint(x: x, y: gridFrame.minY - 10))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            #expect(source.sidebar.list.debugBeginDrag("pin:P3"))
+            finger.move(to: point)
+            #expect(grid.isDropTarget, "the band reaches below the last tile")
+            #expect(grid.dropIndex == 2)
+            finger.release(at: point)
+            targetWindow.sidebar.layoutSubtreeIfNeeded()
+            #expect(Library.shared.spaceID(ofBookmark: p3.id) == target.space)
+            #expect(Library.shared.folderID(containing: p3.id) == nil, "P3 is in no folder")
+            #expect(grid.tileIDs == [target.f.id, target.g.id, p3.id], "P3 stays a tile at the end, got \(grid.tileIDs)")
+        }
+    }
+}
+
+extension SidebarCardDragTests {
+    /// A screen point below the tiles' last row, in the gap above the space's name.
+    private func pointBelowTiles(_ controller: BrowserWindowController, after lastID: UUID) throws -> NSPoint {
+        let grid = controller.sidebar.pinnedTiles
+        let gridFrame = grid.convert(grid.bounds, to: nil)
+        let name = try #require(controller.sidebar.list.headerView)
+        let nameTop = name.convert(name.bounds, to: nil).maxY
+        let last = try #require(grid.tile(for: lastID))
+        let x = last.convert(NSPoint(x: last.bounds.maxX - 2, y: 0), to: nil).x
+        return try #require(controller.window).convertPoint(toScreen: NSPoint(x: x, y: (gridFrame.minY + nameTop) / 2))
+    }
+
+    /// A regular tab dropped at the tile row's end becomes a top-level tile there, not a row in a folder.
+    @Test func aTabAtATileSlotLandsAtTheTopLevel() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let target = try makeTileTarget()
+            let other = Library.shared.addSpace(name: "Other tab to tiles").id
+            let sourceManager = TabManager(spaceID: other)
+            let targetManager = TabManager(spaceID: target.space)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let tab = sourceManager.newTab(url: URL(string: "https://example.com/tab-to-tiles")!,
+                                           spaceID: other, select: false)
+            let source = crossWindow(sourceManager, at: 0)
+            let targetWindow = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); targetWindow.window?.close() }
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            targetWindow.reloadPinnedTiles()
+            targetWindow.sidebar.layoutSubtreeIfNeeded()
+            let grid = targetWindow.sidebar.pinnedTiles
+            let point = try pointBelowTiles(targetWindow, after: target.g.id)
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            let name = try #require(tabRowName(source.sidebar.list))
+            #expect(source.sidebar.list.debugBeginDrag(name))
+            finger.move(to: point)
+            #expect(grid.isDropTarget, "the tile row takes the tab")
+            finger.release(at: point)
+            targetWindow.sidebar.layoutSubtreeIfNeeded()
+            let bookmarkID = try #require(tab.bookmarkID)
+            #expect(Library.shared.spaceID(ofBookmark: bookmarkID) == target.space)
+            #expect(Library.shared.folderID(containing: bookmarkID) == nil, "the tab is in no folder")
+            #expect(grid.tileIDs == [target.f.id, target.g.id, bookmarkID], "the tab is a tile at the end, got \(grid.tileIDs)")
+            #expect(Library.shared.folder(target.work.id)?.bookmarkIDs == [target.a.id, target.b.id], "Work keeps its pages")
+        }
+    }
+
+    /// A favorite dropped at the tile row's end becomes a top-level tile there and leaves Favorites.
+    @Test func aFavoriteAtATileSlotLandsAtTheTopLevel() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let target = try makeTileTarget()
+            let profile = Library.shared.profileID(ofSpace: target.space)
+            let other = Library.shared.addSpace(name: "Other favorite to tiles").id
+            let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/favorite-to-tiles")!,
+                                                      title: "Fav", in: profile)
+            let sourceManager = TabManager(spaceID: other)
+            let targetManager = TabManager(spaceID: target.space)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = crossWindow(sourceManager, at: 0)
+            let targetWindow = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); targetWindow.window?.close() }
+            targetWindow.reloadPinnedTiles()
+            targetWindow.sidebar.layoutSubtreeIfNeeded()
+            let grid = targetWindow.sidebar.pinnedTiles
+            let point = try pointBelowTiles(targetWindow, after: target.g.id)
+            _ = source.sidebar.favorites.onDragMove?(favorite, point)
+            #expect(grid.isDropTarget, "the tile row takes the favorite")
+            _ = source.sidebar.favorites.onDrop?(favorite, point)
+            targetWindow.sidebar.layoutSubtreeIfNeeded()
+            #expect(!Library.shared.isFavorite(favorite.id), "the favorite left Favorites")
+            #expect(Library.shared.spaceID(ofBookmark: favorite.id) == target.space)
+            #expect(Library.shared.folderID(containing: favorite.id) == nil, "the favorite is in no folder")
+            #expect(grid.tileIDs == [target.f.id, target.g.id, favorite.id], "the favorite is a tile at the end, got \(grid.tileIDs)")
+            #expect(Library.shared.folder(target.work.id)?.bookmarkIDs == [target.a.id, target.b.id], "Work keeps its pages")
+        }
+    }
+
+    /// The slot after the last tile is the end of the tile row, not the end of every pinned page.
+    @Test func aTileSlotAfterTheLastTileIsTheTileRowEnd() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let space = Library.shared.spaces[0].id
+            // The folder's pages come after the tiles in the page order.
+            let f = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/end/F")!, title: "F", to: space))
+            let g = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/end/G")!, title: "G", to: space))
+            let a = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/end/A")!, title: "A", to: space))
+            let b = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/end/B")!, title: "B", to: space))
+            let work = try #require(Library.shared.addFolder(named: "Work", with: [a.id, b.id], in: space))
+            let other = Library.shared.addSpace(name: "Other tile end").id
+            let x = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/end/X")!, title: "X", to: other))
+            let sourceManager = TabManager(spaceID: other)
+            let targetManager = TabManager(spaceID: space)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = crossWindow(sourceManager, at: 0)
+            let target = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); target.window?.close() }
+            target.reloadPinnedTiles()
+            target.sidebar.layoutSubtreeIfNeeded()
+            let grid = target.sidebar.pinnedTiles
+            let screen = try pointBelowTiles(target, after: g.id)
+            let local = try #require(target.window).convertPoint(fromScreen: screen)
+            #expect(target.dragOverPinnedTiles(at: local, carrying: nil))
+            #expect(grid.dropIndex == 2)
+            _ = target.takePinned(x.id, from: source, at: screen)
+            target.sidebar.layoutSubtreeIfNeeded()
+            #expect(Library.shared.spaceID(ofBookmark: x.id) == space)
+            #expect(Library.shared.folderID(containing: x.id) == nil)
+            #expect(grid.tileIDs == [f.id, g.id, x.id], "the page is the last tile, got \(grid.tileIDs)")
+            // End of the tile row, before the folder's pages, not the end of every pinned page.
+            #expect(Library.shared.bookmarks(in: space).map(\.id) == [f.id, g.id, x.id, a.id, b.id])
+            #expect(Library.shared.folder(work.id)?.bookmarkIDs == [a.id, b.id])
+        }
+    }
+
+    /// The band belongs to the whole visual tile row, and stops at the space's name.
+    @Test func theTileBandReachesTheSpaceName() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let target = try makeTileTarget()
+            let manager = TabManager(spaceID: target.space)
+            defer { manager.invalidate() }
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            controller.reloadPinnedTiles()
+            controller.sidebar.layoutSubtreeIfNeeded()
+            let grid = controller.sidebar.pinnedTiles
+            let gridFrame = grid.convert(grid.bounds, to: nil)
+            let name = try #require(controller.sidebar.list.headerView)
+            let nameFrame = name.convert(name.bounds, to: nil)
+            #expect(nameFrame.maxY < gridFrame.minY, "there is a gap between the tiles and the name")
+            #expect(controller.dragOverPinnedTiles(at: NSPoint(x: gridFrame.midX,
+                                                               y: (gridFrame.minY + nameFrame.maxY) / 2),
+                                                   carrying: nil),
+                    "the gap below the tiles is the tile row")
+            #expect(!controller.dragOverPinnedTiles(at: NSPoint(x: nameFrame.midX, y: nameFrame.midY), carrying: nil),
+                    "the name strip is not the tile row")
+            #expect(!grid.isDropTarget)
+        }
+    }
+
+    /// The space's name is still the top of Pinned, not a tile.
+    @Test func theSpaceNameStillTakesADropAtTheTopOfPinned() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let target = try makeTileTarget()
+            let other = Library.shared.addSpace(name: "Other name strip").id
+            let carried = try makeAwayPage(in: other, "Carried")
+            let manager = TabManager(spaceID: target.space)
+            defer { manager.invalidate() }
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            controller.reloadPinnedTiles()
+            controller.sidebar.list.reload(animated: false)
+            controller.sidebar.layoutSubtreeIfNeeded()
+            let name = try #require(controller.sidebar.list.headerView)
+            let nameFrame = name.convert(name.bounds, to: nil)
+            let screen = try #require(controller.window).convertPoint(toScreen: NSPoint(x: nameFrame.midX, y: nameFrame.midY))
+            let drop = try #require(controller.sidebar.list.externalHover(at: screen, allowsPinned: true,
+                                                                          carrying: .bookmark(carried.id)))
+            #expect(drop.section == .bookmarks)
+            #expect(drop.folder == nil)
+            #expect(drop.index == 0, "the name is the top of Pinned")
+        }
+    }
+}
+
+
+extension SidebarCardDragTests {
+    /// A pinned page inside a folder, from another window's profile, dropped on the middle of the second tile in the
+    /// target's tile row, makes a split there.
+    @Test func aPinnedRowFromAFolderSplitsAnotherWindowsSecondTile() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let personal = Library.shared.spaces[0].id
+            let a = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/split/a")!, title: "A", to: personal))
+            let b = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/split/b")!, title: "B", to: personal))
+            _ = try #require(Library.shared.addFolder(named: "Docs", with: [a.id, b.id], in: personal))
+            let profile = Library.shared.addProfile(name: "Split second tile")
+            let other = Library.shared.addSpace(name: "Split second tile space", profile: profile.id).id
+            _ = Library.shared.addFavorite(url: URL(string: "https://example.com/split/fav")!, title: "Fav", in: profile.id)
+            let live = try (1...10).map { n in
+                try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/split/live/\(n)")!,
+                                                         title: "Live \(n)", to: other))
+            }
+            _ = try #require(Library.shared.addFolder(named: "Daring Fireball", with: live.map(\.id), in: other))
+            let q1 = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/split/q1")!, title: "Q1", to: other))
+            let q2 = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/split/q2")!, title: "Q2", to: other))
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = crossWindow(sourceManager, at: 0)
+            let target = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); target.window?.close() }
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            target.reloadPinnedTiles()
+            target.sidebar.layoutSubtreeIfNeeded()
+            #expect(target.sidebar.pinnedTiles.tileIDs.count == 2)
+            let tile = try #require(target.sidebar.pinnedTiles.tile(for: q2.id))
+            let point = middleOf(tile, in: try #require(target.window))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            #expect(source.sidebar.list.debugBeginDrag("pin:B"))
+            // The pointer passes over the target's pinned rows before it reaches the tiles, so the grid keeps a
+            // stale gap slot. The split must still name the tile under the pointer.
+            let liveRow = try #require(target.sidebar.list.bookmarkRow(live[0].id))
+            finger.move(to: middleOf(liveRow, in: try #require(target.window)))
+            finger.move(to: point)
+            #expect(target.sidebar.pinnedTiles.splitTarget?.id == q2.id, "the second tile offers the split")
+            finger.release(at: point)
+            let shown = profileSheets(target)
+            #expect(shown.count == 1, "one profile question, got \(shown.count)")
+            shown.first?.debugConfirm()
+            #expect(Library.shared.spaceID(ofBookmark: b.id) == other, "B moved to the other space")
+            #expect(Library.shared.pinnedSplit(containing: q2.id)?.ids.contains(b.id) == true,
+                    "B joined the second tile's split")
+            #expect(target.sidebar.pinnedTiles.tileIDs.count == 2, "the split stays one tile at Q2")
+            #expect(target.sidebar.pinnedTiles.tileIDs.contains(q1.id))
+            #expect(target.sidebar.pinnedTiles.tileIDs.contains { $0 == q2.id || $0 == b.id },
+                    "the split's tile is at Q2's place")
+        }
+    }
+}
+
+
+extension SidebarCardDragTests {
+    /// Three picked pinned pages dragged to another profile's Favorites become three favorites, not one.
+    @Test func aPickedPinnedSetMakesEveryFavoriteInAnotherWindow() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let a = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/picked/a")!, title: "A", to: personal))
+            let b = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/picked/b")!, title: "B", to: personal))
+            let c = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/picked/c")!, title: "C", to: personal))
+            let profile = Library.shared.addProfile(name: "Picked favorites")
+            let other = Library.shared.addSpace(name: "Picked favorites space", profile: profile.id).id
+            let targetFav = Library.shared.addFavorite(url: URL(string: "https://example.com/picked/target")!,
+                                                       title: "Target", in: profile.id)
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = crossWindow(sourceManager, at: 0)
+            let target = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); target.window?.close() }
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            target.sidebar.favorites.layoutSubtreeIfNeeded()
+            source.sidebar.list.mark(pins: [a.id, b.id, c.id])
+            #expect(source.sidebar.list.marked.count == 3)
+            let tile = try #require(target.sidebar.favorites.tile(for: targetFav.id))
+            let point = leadingEdge(of: tile, in: try #require(target.window))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            #expect(source.sidebar.list.debugBeginDrag("pin:A"))
+            finger.move(to: point)
+            #expect(target.sidebar.favorites.isDropTarget, "the target favorites take the set")
+            finger.release(at: point)
+            let shown = profileSheets(target)
+            #expect(shown.count == 1, "one profile question, got \(shown.count)")
+            shown.first?.debugConfirm()
+            let favorites = Library.shared.favorites(in: profile.id).map(\.id)
+            #expect(favorites.contains(a.id))
+            #expect(favorites.contains(b.id))
+            #expect(favorites.contains(c.id))
+            #expect(target.sidebar.favorites.tileIDs.contains(a.id))
+            #expect(target.sidebar.favorites.tileIDs.contains(b.id))
+            #expect(target.sidebar.favorites.tileIDs.contains(c.id))
+        }
+    }
+}
+
+
+extension SidebarCardDragTests {
+    /// A tab with tabs nested under it moves to another window with the whole hierarchy, not alone.
+    @Test func aNestedTabMovesWithItsWholeHierarchyToAnotherWindow() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Nested target").id
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            // New tabs go in at the top, so make them in reverse: the list ends K, N1, N2, then Keep. Keep holds
+            // the source window open, so undo comes back to the same list.
+            let keep = sourceManager.newTab(url: URL(string: "https://keep.example/")!, spaceID: personal, select: false)
+            _ = keep
+            let n2 = sourceManager.newTab(url: URL(string: "https://n2.example/")!, spaceID: personal, select: false)
+            let n1 = sourceManager.newTab(url: URL(string: "https://n1.example/")!, spaceID: personal, select: false)
+            let k = sourceManager.newTab(url: URL(string: "https://k.example/")!, spaceID: personal, select: false)
+            n1.parentID = k.id
+            n2.parentID = n1.id
+            sourceManager.structureChanged()
+            #expect(sourceManager.nestedTabs(under: k).count == 2)
+            let existing = targetManager.newTab(url: URL(string: "https://example.com/nest/target")!, spaceID: other, select: false)
+            let source = crossWindow(sourceManager, at: 0)
+            let target = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); target.window?.close() }
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            target.sidebar.list.reload(animated: false)
+            target.sidebar.list.layoutSubtreeIfNeeded()
+            let row = try #require(target.sidebar.list.tabRow(existing.id))
+            let point = middleOf(row, in: try #require(target.window))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            #expect(source.sidebar.list.debugBeginDrag(k.displayTitle))
+            finger.move(to: point)
+            finger.release(at: point)
+            target.sidebar.list.layoutSubtreeIfNeeded()
+            let moved = targetManager.tabs(in: other)
+            #expect(moved.contains { $0 === k })
+            #expect(moved.contains { $0 === n1 })
+            #expect(moved.contains { $0 === n2 })
+            #expect(targetManager.tab(with: n1.id)?.parentID == k.id, "N1 stays under K")
+            #expect(targetManager.tab(with: n2.id)?.parentID == n1.id, "N2 stays under N1")
+            #expect(!sourceManager.tabs(in: personal).contains { $0 === k })
+            #expect(target.sidebarUndo.canUndo)
+            target.sidebarUndo.undo()
+            // The source window is still open, so the run comes back to it.
+            #expect(sourceManager.tab(with: k.id) === k)
+            #expect(sourceManager.tab(with: n1.id)?.parentID == k.id, "undo puts N1 back under K")
+            #expect(sourceManager.tab(with: n2.id)?.parentID == n1.id, "undo puts N2 back under N1")
+        }
+    }
+}
+
+
+extension SidebarCardDragTests {
+    /// Two parents with every child picked move to another window with both hierarchies intact.
+    @Test func pickedNestedTabsMoveWithEveryHierarchy() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Picked nested target").id
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            _ = sourceManager.newTab(url: URL(string: "https://keep.example/")!, spaceID: personal, select: false)
+            let n4 = sourceManager.newTab(url: URL(string: "https://n4.example/")!, spaceID: personal, select: false)
+            let n3 = sourceManager.newTab(url: URL(string: "https://n3.example/")!, spaceID: personal, select: false)
+            let l = sourceManager.newTab(url: URL(string: "https://l.example/")!, spaceID: personal, select: false)
+            let n2 = sourceManager.newTab(url: URL(string: "https://n2.example/")!, spaceID: personal, select: false)
+            let n1 = sourceManager.newTab(url: URL(string: "https://n1.example/")!, spaceID: personal, select: false)
+            let k = sourceManager.newTab(url: URL(string: "https://k.example/")!, spaceID: personal, select: false)
+            n1.parentID = k.id
+            n2.parentID = n1.id
+            n3.parentID = l.id
+            n4.parentID = n3.id
+            sourceManager.structureChanged()
+            let existing = targetManager.newTab(url: URL(string: "https://target.example/")!, spaceID: other, select: false)
+            let source = crossWindow(sourceManager, at: 0)
+            let target = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); target.window?.close() }
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            target.sidebar.list.reload(animated: false)
+            target.sidebar.list.layoutSubtreeIfNeeded()
+            source.sidebar.list.mark(pages: [k, l, n1, n2, n3, n4])
+            #expect(source.sidebar.list.marked.count == 6)
+            let row = try #require(target.sidebar.list.tabRow(existing.id))
+            let point = middleOf(row, in: try #require(target.window))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            #expect(source.sidebar.list.debugBeginDrag(k.displayTitle))
+            finger.move(to: point)
+            finger.release(at: point)
+            target.sidebar.list.layoutSubtreeIfNeeded()
+            let moved = targetManager.tabs(in: other)
+            for tab in [k, n1, n2, l, n3, n4] { #expect(moved.contains { $0 === tab }) }
+            #expect(targetManager.tab(with: n1.id)?.parentID == k.id)
+            #expect(targetManager.tab(with: n2.id)?.parentID == n1.id)
+            #expect(targetManager.tab(with: n3.id)?.parentID == l.id)
+            #expect(targetManager.tab(with: n4.id)?.parentID == n3.id)
+        }
+    }
+}
+
+
+extension SidebarCardDragTests {
+    /// A source window with `titles` in list order, each tab's parent set by the pairs given, and a target window
+    /// on another space with one tab to aim at. Both are drawn before `body` runs.
+    private func nestedPair(_ titles: [String], parents: [Int: Int],
+                            _ body: (BrowserWindowController, [Tab], BrowserWindowController, Tab) throws -> Void) throws {
+        let personal = Library.shared.spaces[0].id
+        let other = Library.shared.addSpace(name: "Nested pick target").id
+        let sourceManager = TabManager(spaceID: personal)
+        let targetManager = TabManager(spaceID: other)
+        defer { sourceManager.invalidate(); targetManager.invalidate() }
+        _ = sourceManager.newTab(url: URL(string: "https://keep.example/")!, spaceID: personal, select: false)
+        // New tabs go in at the top, so make them in reverse: the list ends in `titles` order.
+        let tabs: [Tab] = Array(titles.reversed().map {
+            sourceManager.newTab(url: URL(string: "https://example.com/pick/\($0.lowercased())")!,
+                                 spaceID: personal, select: false, title: $0)
+        }.reversed())
+        for (child, parent) in parents { tabs[child].parentID = tabs[parent].id }
+        sourceManager.structureChanged()
+        let existing = targetManager.newTab(url: URL(string: "https://example.com/pick/target")!, spaceID: other, select: false)
+        let source = crossWindow(sourceManager, at: 0)
+        let target = crossWindow(targetManager, at: 720)
+        defer { source.window?.close(); target.window?.close() }
+        source.sidebar.list.reload(animated: false)
+        source.sidebar.list.layoutSubtreeIfNeeded()
+        target.sidebar.list.reload(animated: false)
+        target.sidebar.list.layoutSubtreeIfNeeded()
+        try body(source, tabs, target, existing)
+    }
+
+    /// Carries the row named `title` from `source` and lets go on the row of `existing` in `target`.
+    private func drag(_ title: String, from source: BrowserWindowController,
+                      onto existing: Tab, in target: BrowserWindowController) throws {
+        let row = try #require(target.sidebar.list.tabRow(existing.id))
+        let point = middleOf(row, in: try #require(target.window))
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        #expect(source.sidebar.list.debugBeginDrag(title))
+        finger.move(to: point)
+        finger.release(at: point)
+        target.sidebar.list.layoutSubtreeIfNeeded()
+    }
+
+    /// Every visible child is marked, and the whole run still crosses: a pick built row by row is still the run.
+    @Test func aFullNestedPickMovesEveryChildAsBefore() throws {
+        try withLibrary {
+            try nestedPair(["P", "C", "G"], parents: [1: 0, 2: 1]) { source, tabs, target, existing in
+                let targetManager = target.tabManager, sourceManager = source.tabManager
+                source.sidebar.list.mark(pages: tabs)
+                #expect(source.sidebar.list.marked.count == 3)
+                try drag("P", from: source, onto: existing, in: target)
+                let moved = targetManager.tabs(in: targetManager.currentSpaceID)
+                for tab in tabs { #expect(moved.contains { $0 === tab }) }
+                #expect(targetManager.tab(with: tabs[1].id)?.parentID == tabs[0].id)
+                #expect(targetManager.tab(with: tabs[2].id)?.parentID == tabs[1].id)
+                #expect(sourceManager.tabs(in: sourceManager.currentSpaceID).count == 1, "only the tab keeping the window open stays")
+            }
+        }
+    }
+
+    /// A parent and its last child picked: only those two cross. The children left behind stay, one level up, even
+    /// a grandchild under the picked child.
+    @Test func aPickedParentAndLastChildMoveOnlyThePickedSubsetToAnotherWindow() throws {
+        try withLibrary {
+            try nestedPair(["P", "A", "B", "C", "G"], parents: [1: 0, 2: 0, 3: 0, 4: 3]) { source, tabs, target, existing in
+                let targetManager = target.tabManager, sourceManager = source.tabManager
+                source.sidebar.list.mark(pages: [tabs[0], tabs[3]])
+                #expect(source.sidebar.list.marked.count == 2)
+                try drag("P", from: source, onto: existing, in: target)
+                let space = targetManager.currentSpaceID
+                let moved = targetManager.tabs(in: space)
+                #expect(moved.contains { $0 === tabs[0] })
+                #expect(moved.contains { $0 === tabs[3] }, "the picked child crosses with its parent")
+                #expect(targetManager.tab(with: tabs[3].id)?.parentID == tabs[0].id, "it keeps its parent")
+                #expect(!moved.contains { $0 === tabs[1] }, "an unmarked child stays behind")
+                #expect(!moved.contains { $0 === tabs[2] }, "an unmarked child stays behind")
+                #expect(!moved.contains { $0 === tabs[4] }, "the unmarked grandchild stays behind")
+                let left = sourceManager.tabs(in: sourceManager.currentSpaceID)
+                #expect(left.contains { $0 === tabs[1] }, "left: \(left.map(\.displayTitle))")
+                #expect(left.contains { $0 === tabs[2] }, "left: \(left.map(\.displayTitle))")
+                #expect(left.contains { $0 === tabs[4] }, "left: \(left.map(\.displayTitle))")
+                #expect(sourceManager.tab(with: tabs[1].id)?.parentID == nil, "left behind, one level up")
+                #expect(sourceManager.tab(with: tabs[2].id)?.parentID == nil, "left behind, one level up")
+                #expect(sourceManager.tab(with: tabs[4].id)?.parentID == nil, "left behind, one level up")
+            }
+        }
+    }
+
+    /// The unmarked child of a moving parent stays in its old place and is no longer under a tab that has gone.
+    @Test func anUnpickedNestedChildStaysBehindAndLosesItsParent() throws {
+        try withLibrary {
+            try nestedPair(["P", "B", "C"], parents: [1: 0, 2: 0]) { source, tabs, target, existing in
+                let targetManager = target.tabManager, sourceManager = source.tabManager
+                source.sidebar.list.mark(pages: [tabs[0], tabs[2]])
+                try drag("P", from: source, onto: existing, in: target)
+                let space = sourceManager.currentSpaceID
+                let left = sourceManager.tabs(in: space)
+                #expect(left.contains { $0 === tabs[1] })
+                #expect(!left.contains { $0 === tabs[0] })
+                #expect(sourceManager.tab(with: tabs[1].id)?.parentID == nil, "it loses the parent that moved")
+                #expect(targetManager.tab(with: tabs[2].id)?.parentID == tabs[0].id)
+            }
+        }
+    }
+
+    /// A parent picked on its own, its children folded away: none is visible to pick or unmark, so its whole hidden
+    /// run goes with it.
+    @Test func aParentPickedWithoutChildrenStillMovesItsWholeRun() throws {
+        try withLibrary {
+            try nestedPair(["P", "C", "G"], parents: [1: 0, 2: 1]) { source, tabs, target, existing in
+                let targetManager = target.tabManager, sourceManager = source.tabManager
+                let list = source.sidebar.list
+                sourceManager.setNestedTabsCollapsed(tabs[0], true)
+                list.reload(animated: false)
+                list.layoutSubtreeIfNeeded()
+                commandClick(tabs[0], in: list)
+                #expect(list.marked == [.tab(tabs[0].id)], "the folded row is the only visible pick")
+                try drag("P", from: source, onto: existing, in: target)
+                let moved = targetManager.tabs(in: targetManager.currentSpaceID)
+                for tab in tabs { #expect(moved.contains { $0 === tab }) }
+                #expect(targetManager.tab(with: tabs[1].id)?.parentID == tabs[0].id)
+                #expect(targetManager.tab(with: tabs[2].id)?.parentID == tabs[1].id)
+                #expect(sourceManager.tabs(in: sourceManager.currentSpaceID).count == 1)
+            }
+        }
+    }
+
+    /// The same subset dropped among its own window's tabs: the picked rows land together and the rest stay behind.
+    @Test func aPickedParentAndLastChildMoveOnlyThePickedSubsetWithinTheWindow() throws {
+        try withLibrary {
+            try nestedPair(["P", "A", "B", "C"], parents: [1: 0, 2: 0, 3: 0]) { source, tabs, _, _ in
+                let manager = source.tabManager, list = source.sidebar.list
+                list.mark(pages: [tabs[0], tabs[3]])
+                let last = try #require(list.debugRows().first { $0.0 == "tab:C" }?.1)
+                let point = screenPoint(NSPoint(x: last.midX, y: last.maxY + 1), in: try #require(source.window))
+                let finger = TouchCarry()
+                TouchCarry.starting = finger
+                #expect(list.debugBeginDrag("P"))
+                finger.move(to: point)
+                finger.release(at: point)
+                let order = manager.tabs(in: manager.currentSpaceID).map(\.displayTitle)
+                #expect(order == ["A", "B", "keep.example", "P", "C"], "actual \(order)")
+                #expect(manager.tab(with: tabs[3].id)?.parentID == tabs[0].id, "the picked child keeps its parent")
+                #expect(manager.tab(with: tabs[1].id)?.parentID == nil, "left behind, one level up")
+                #expect(manager.tab(with: tabs[2].id)?.parentID == nil, "left behind, one level up")
+                source.sidebarUndo.undo()
+                let back = manager.tabs(in: manager.currentSpaceID).map(\.displayTitle)
+                #expect(back == ["P", "A", "B", "C", "keep.example"], "undo puts the run back, actual \(back)")
+                #expect(manager.tab(with: tabs[1].id)?.parentID == tabs[0].id)
+                #expect(manager.tab(with: tabs[3].id)?.parentID == tabs[0].id)
+            }
+        }
+    }
+
+    /// ⌘-clicks a row as the sidebar does, so the pick it starts is one the user built.
+    private func commandClick(_ tab: Tab, in list: SidebarListView) {
+        let pickable = list.debugItems.filter(\.isPickable)
+        guard let index = pickable.firstIndex(of: .tab(tab.id)) else { return }
+        list.debugMark(index, shift: false)
+    }
+
+    /// Picks `tab` up and lets it go below the last tab row, so it lands at the end of the list.
+    private func dragToEndInSource(_ tab: Tab, in source: BrowserWindowController) throws {
+        let list = source.sidebar.list
+        let frames = rows(list).filter { $0.key.hasPrefix("tab:") }
+        let last = try #require(frames.max { $0.value.maxY < $1.value.maxY }?.value)
+        let point = screenPoint(NSPoint(x: last.midX, y: last.maxY + 4), in: try #require(source.window))
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        #expect(list.debugBeginDrag("tab:\(tab.displayTitle)"))
+        finger.move(to: point)
+        finger.release(at: point)
+        list.layoutSubtreeIfNeeded()
+    }
+
+    /// J picked, T1 and T2 unmarked: only J moves, and the children stay behind one level up.
+    @Test func aPickedParentWithUnmarkedChildrenMovesAlone() throws {
+        try withLibrary {
+            try nestedPair(["J", "T1", "T2"], parents: [1: 0, 2: 1]) { source, tabs, _, _ in
+                let manager = source.tabManager, list = source.sidebar.list
+                commandClick(tabs[0], in: list)
+                commandClick(tabs[1], in: list)
+                commandClick(tabs[2], in: list)
+                #expect(list.marked == [.tab(tabs[0].id)], "only J is marked, actual \(list.marked)")
+                try dragToEndInSource(tabs[0], in: source)
+                let order = manager.tabs(in: manager.currentSpaceID)
+                let run = order.map(\.id).filter { [tabs[0].id, tabs[1].id, tabs[2].id].contains($0) }
+                #expect(run == [tabs[1].id, tabs[2].id, tabs[0].id], "actual \(order.map(\.displayTitle))")
+                #expect(manager.tab(with: tabs[1].id)?.parentID == nil, "T1 stays, one level up")
+                #expect(manager.tab(with: tabs[2].id)?.parentID == tabs[1].id, "T2 stays under T1")
+            }
+        }
+    }
+
+    /// A plain drag with no pick still takes the whole run, as it always did.
+    @Test func aPlainDragOfAnUnmarkedParentStillMovesItsRun() throws {
+        try withLibrary {
+            try nestedPair(["P", "C", "G"], parents: [1: 0, 2: 1]) { source, tabs, target, existing in
+                let targetManager = target.tabManager, sourceManager = source.tabManager
+                #expect(source.sidebar.list.marked.isEmpty)
+                try drag("P", from: source, onto: existing, in: target)
+                let moved = targetManager.tabs(in: targetManager.currentSpaceID)
+                for tab in tabs { #expect(moved.contains { $0 === tab }) }
+                #expect(targetManager.tab(with: tabs[1].id)?.parentID == tabs[0].id)
+                #expect(targetManager.tab(with: tabs[2].id)?.parentID == tabs[1].id)
+                #expect(sourceManager.tabs(in: sourceManager.currentSpaceID).count == 1, "only the keep tab stays")
+            }
+        }
+    }
+
+    /// The badge counts the picked parent alone, and only that one tab crosses.
+    @Test func theDragBadgeMatchesAPickedParentMovedAlone() throws {
+        try withLibrary {
+            try nestedPair(["J", "T1", "T2"], parents: [1: 0, 2: 1]) { source, tabs, target, existing in
+                let list = source.sidebar.list, targetManager = target.tabManager
+                commandClick(tabs[0], in: list)
+                commandClick(tabs[1], in: list)
+                commandClick(tabs[2], in: list)
+                #expect(list.marked == [.tab(tabs[0].id)], "only J is marked, actual \(list.marked)")
+                let row = try #require(target.sidebar.list.tabRow(existing.id))
+                let point = middleOf(row, in: try #require(target.window))
+                let finger = TouchCarry()
+                TouchCarry.starting = finger
+                #expect(list.debugBeginDrag("tab:J"))
+                #expect(list.debugDragBadgeTotal() == 1, "the badge counts the marked tab, actual \(list.debugDragBadgeTotal() ?? -1)")
+                finger.move(to: point)
+                finger.release(at: point)
+                target.sidebar.list.layoutSubtreeIfNeeded()
+                #expect(list.debugDragBadgeTotal() == nil, "the badge goes with the drag")
+                let moved = targetManager.tabs(in: targetManager.currentSpaceID)
+                #expect(moved.count == 2, "the target gains exactly the picked tab, actual \(moved.map(\.displayTitle))")
+                #expect(moved.contains { $0 === tabs[0] })
+                #expect(!moved.contains { $0 === tabs[1] })
+                #expect(!moved.contains { $0 === tabs[2] })
+            }
+        }
+    }
+
+    /// The picked group's badge counts the tabs it carries, not the one row that carries them.
+    @Test func theDragBadgeCountsAPickedGroupsTabs() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            let group = try titledGroup(manager, in: space, name: "Reading", open: false)
+            let list = controller.sidebar.list
+            redraw(controller)
+            list.mark(groups: [group])
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("group:Reading"))
+            #expect(list.debugDragBadgeTotal() == 2,
+                    "the badge counts the group's tabs, actual \(list.debugDragBadgeTotal() ?? -1)")
+        }
+    }
+
+    /// The picked parent into another window: only J crosses, and its children stay in the source, one level up.
+    @Test func aPickedParentMovesAloneToAnotherWindow() throws {
+        try withLibrary {
+            try nestedPair(["J", "T1", "T2", "T3"], parents: [1: 0, 2: 1, 3: 2]) { source, tabs, target, existing in
+                let sourceManager = source.tabManager, targetManager = target.tabManager
+                let list = source.sidebar.list
+                commandClick(tabs[0], in: list)
+                commandClick(tabs[1], in: list)
+                commandClick(tabs[2], in: list)
+                commandClick(tabs[3], in: list)
+                #expect(list.marked == [.tab(tabs[0].id)], "only J is marked, actual \(list.marked)")
+                try drag("J", from: source, onto: existing, in: target)
+                let moved = targetManager.tabs(in: targetManager.currentSpaceID)
+                #expect(moved.map(\.id) == [tabs[0].id, existing.id],
+                        "actual \(moved.map(\.displayTitle))")
+                #expect(targetManager.tab(with: tabs[0].id)?.parentID == nil)
+                let left = sourceManager.tabs(in: sourceManager.currentSpaceID)
+                let run = left.map(\.id).filter { [tabs[1].id, tabs[2].id, tabs[3].id].contains($0) }
+                #expect(run == [tabs[1].id, tabs[2].id, tabs[3].id], "actual \(left.map(\.displayTitle))")
+                #expect(sourceManager.tab(with: tabs[1].id)?.parentID == nil, "T1 stays, one level up")
+                #expect(sourceManager.tab(with: tabs[2].id)?.parentID == tabs[1].id)
+                #expect(sourceManager.tab(with: tabs[3].id)?.parentID == tabs[2].id)
+                target.sidebarUndo.undo()
+                let back = sourceManager.tabs(in: sourceManager.currentSpaceID)
+                let restored = back.map(\.id).filter { [tabs[0].id, tabs[1].id, tabs[2].id, tabs[3].id].contains($0) }
+                #expect(restored == [tabs[0].id, tabs[1].id, tabs[2].id, tabs[3].id],
+                        "undo restores the whole tree, actual \(back.map(\.displayTitle))")
+                #expect(sourceManager.tab(with: tabs[1].id)?.parentID == tabs[0].id)
+                #expect(sourceManager.tab(with: tabs[2].id)?.parentID == tabs[1].id)
+                #expect(sourceManager.tab(with: tabs[3].id)?.parentID == tabs[2].id)
+                #expect(targetManager.tabs(in: targetManager.currentSpaceID).map(\.id) == [existing.id])
+            }
+        }
+    }
+
+    /// One undo puts four levels back in the source window, parents and order, after J and T2 crossed.
+    @Test func undoRestoresThreeLevelsAfterASubsetCrossesWindows() throws {
+        try withLibrary {
+            try nestedPair(["J", "T1", "T2", "T3"], parents: [1: 0, 2: 1, 3: 2]) { source, tabs, target, existing in
+                let targetManager = target.tabManager, sourceManager = source.tabManager
+                let keep = try #require(sourceManager.tabs(in: sourceManager.currentSpaceID).last)
+                source.sidebar.list.mark(pages: [tabs[0], tabs[2]])
+                try drag("J", from: source, onto: existing, in: target)
+                let space = targetManager.currentSpaceID
+                #expect(targetManager.tabs(in: space).map(\.id) == [tabs[0].id, tabs[2].id, existing.id],
+                        "actual \(targetManager.tabs(in: space).map(\.displayTitle))")
+                #expect(parents(targetManager, in: space) == [tabs[2].id: tabs[0].id])
+                let left = sourceManager.tabs(in: sourceManager.currentSpaceID)
+                #expect(left.map(\.id) == [tabs[1].id, tabs[3].id, keep.id],
+                        "actual \(left.map(\.displayTitle))")
+                target.sidebarUndo.undo()
+                let back = sourceManager.tabs(in: sourceManager.currentSpaceID)
+                #expect(back.map(\.displayTitle) == ["J", "T1", "T2", "T3", "keep.example"],
+                        "actual \(back.map(\.displayTitle))")
+                #expect(parents(sourceManager, in: sourceManager.currentSpaceID)
+                        == [tabs[1].id: tabs[0].id, tabs[2].id: tabs[1].id, tabs[3].id: tabs[2].id])
+                #expect(targetManager.tabs(in: space).map(\.id) == [existing.id])
+            }
+        }
+    }
+
+    /// Which tab each tab in a space is under, by id.
+    private func parents(_ manager: TabManager, in space: UUID) -> [UUID: UUID] {
+        Dictionary(manager.tabs(in: space).compactMap { tab in tab.parentID.map { (tab.id, $0) } },
+                   uniquingKeysWith: { first, _ in first })
+    }
+
+    /// One, Two and Three, with Two under One and One and Two in a group.
+    private func titledGroup(_ manager: TabManager, in space: UUID, name: String, open: Bool) throws -> UUID {
+        let titles = ["One", "Two", "Three"]
+        let tabs = titles.map { Tab(url: URL(string: "https://example.com/\($0.lowercased())")!, title: $0, spaceID: space) }
+        manager.adopt(tabs, in: space)
+        let group = try #require(manager.makeGroup(with: [tabs[0], tabs[1]], name: name))
+        manager.move(tabs[1], to: 1, nesting: .under(tabs[0].id))
+        manager.setGroupOpen(group, open)
+        return group
+    }
+
+    /// Draws the spaces and the list, for the window on its current space.
+    private func redraw(_ controller: BrowserWindowController) {
+        controller.sidebar.reloadSpaces(current: controller.tabManager.currentSpaceID)
+        controller.sidebar.list.reload(animated: false)
+        controller.sidebar.layoutSubtreeIfNeeded()
+    }
+}

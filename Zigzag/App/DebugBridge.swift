@@ -1163,7 +1163,8 @@ enum DebugBridge {
             debugLog("markpins -> \(ids.count)")
         case "movespace":
             guard let space = Library.shared.spaces.first(where: { $0.name == arg }) else { break }
-            controller.listMovePickedToSpace(controller.sidebar.list.marked, spaceID: space.id)
+            controller.listMovePickedToSpace(controller.sidebar.list.marked, spaceID: space.id,
+                                             from: nil, at: Int.max, select: false)
         case "markedmenu":
             // markedmenu <title>: runs that item of the picked rows' menu, as choosing it would (a submenu's by "Parent>Item").
             let list = controller.sidebar.list
