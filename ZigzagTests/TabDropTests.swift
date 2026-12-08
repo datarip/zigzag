@@ -399,12 +399,12 @@ struct TabDropTests {
         #expect(oneStep.place == .gap(above: a1a, below: b, depth: 1))
         let aID = try tree.tabID("A")
         #expect(oneStep.folder == aID)
-        let inside = try #require(tree.drop(try tree.point(in: a1a, .below, x: SidebarListView.indent(depth: 2) + 1),
-                                            carrying: c, grabbedAt: 0))
-        #expect(inside.place == .gap(above: a1a, below: b, depth: 2))
-        #expect(inside.folder == a1ID)
+        let twoSteps = try #require(tree.drop(try tree.point(in: a1a, .below, x: SidebarListView.indent(depth: 2) + 1),
+                                              carrying: c, grabbedAt: 0))
+        #expect(twoSteps.place == .gap(above: a1a, below: b, depth: 2))
+        #expect(twoSteps.folder == a1ID)
         let shown = tree.snapshot(carrying: c)
-        let line = try #require(shown.line(for: inside, rowGap: Tokens.Sidebar.rowGap))
+        let line = try #require(shown.line(for: twoSteps, rowGap: Tokens.Sidebar.rowGap))
         #expect(line.depth == 2)
     }
 

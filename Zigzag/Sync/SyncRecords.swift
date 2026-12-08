@@ -371,23 +371,26 @@ struct SyncFolder: Codable {
     }
 }
 
-/// A favorite: its page, the profile it's in, and its place among that profile's favorites.
+/// A favorite: its page, the profile it's in, and its place among that profile's favorites. A page favorited while
+/// pinned also carries where it was pinned, so removing it from Favorites puts it back there.
 struct SyncFavorite: Codable {
     var url: URL
     var title: String
     var icon: String?
     var profile: UUID
     var position: String
+    var pinnedOrigin: PinnedOrigin?
 
-    private enum CodingKeys: String, CodingKey { case url, title, icon, profile, position }
-    static let knownKeys: Set<String> = ["url", "title", "icon", "profile", "position"]
+    private enum CodingKeys: String, CodingKey { case url, title, icon, profile, position, pinnedOrigin }
+    static let knownKeys: Set<String> = ["url", "title", "icon", "profile", "position", "pinnedOrigin"]
 
-    init(url: URL, title: String, icon: String?, profile: UUID, position: String) {
+    init(url: URL, title: String, icon: String?, profile: UUID, position: String, pinnedOrigin: PinnedOrigin? = nil) {
         self.url = url
         self.title = title
         self.icon = icon
         self.profile = profile
         self.position = position
+        self.pinnedOrigin = pinnedOrigin
     }
 
     init(from decoder: Decoder) throws {
@@ -397,6 +400,8 @@ struct SyncFavorite: Codable {
         icon = try c.decodeIfPresent(String.self, forKey: .icon)
         profile = try c.decodeIfPresent(UUID.self, forKey: .profile) ?? Profile.defaultID
         position = try c.decodeIfPresent(String.self, forKey: .position) ?? ""
+        // An older record has no place: the favorite keeps none here.
+        pinnedOrigin = try c.decodeIfPresent(PinnedOrigin.self, forKey: .pinnedOrigin)
     }
 }
 

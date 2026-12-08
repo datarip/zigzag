@@ -991,6 +991,45 @@ extension SyncLibrary {
         #expect(b.library.contents.favorites.filter { dir.profileID(ofFavorite: $0.id) == work.id }.map(\.url.lastPathComponent) == ["chat"])
     }
 
+    /// A favorite remembers where it was pinned, and that place travels with it: on the other Mac the space and
+    /// folder are that Mac's own IDs and the page keeps its place among them.
+    @Test func aFavoritesPinnedPlaceTravelsWithIt() throws {
+        let page = Sample.page("story", "Story")
+        let folder = BookmarkFolder(name: "Reading", bookmarkIDs: [page.id])
+        let space = Sample.space("Personal", [page], folders: [folder])
+        var favorite = Sample.page("fav", "Fav")
+        favorite.pinnedOrigin = PinnedOrigin(spaceID: space.id, folderID: folder.id, index: 0)
+        let cloud = FakeCloud()
+        let a = FakeMac(cloud, Sample.library([space], favorites: [favorite]))
+        a.sync()
+        // The other Mac's space, folder and page are its own, matched here by name and address when they sync.
+        let pageHere = Sample.page("story", "Story")
+        let folderHere = BookmarkFolder(name: "Reading", bookmarkIDs: [pageHere.id])
+        let spaceHere = Sample.space("Personal", [pageHere], folders: [folderHere])
+        let b = FakeMac(cloud, Sample.library([spaceHere]), clock: a.clock)
+        b.sync(); a.sync(); b.sync()
+        // The other Mac keeps its own IDs for the space and folder it already had.
+        let mergedSpace = try #require(b.library.space(named: "Personal"))
+        #expect(mergedSpace.id == spaceHere.id)
+        #expect(mergedSpace.folders?.first { $0.name == "Reading" }?.id == folderHere.id)
+        let there = try #require(b.library.contents.favorites.first { $0.url.lastPathComponent == "fav" })
+        #expect(there.pinnedOrigin == PinnedOrigin(spaceID: spaceHere.id, folderID: folderHere.id, index: 0),
+                "the place is on this Mac's IDs, got \(String(describing: there.pinnedOrigin))")
+    }
+
+    /// An older record, written before a favorite remembered where it was pinned, still reads: it simply has no place.
+    @Test func anOlderFavoriteRecordWithoutAPlaceStillReads() throws {
+        let payload = Data("""
+        {"url":"https://example.com/old","title":"Old","profile":"\(Profile.defaultID.uuidString)","position":"a"}
+        """.utf8)
+        guard case .favorite(let favorite) = SyncBody.decode(type: SyncBody.favoriteType, payload: payload) else {
+            Issue.record("the older record did not read as a favorite")
+            return
+        }
+        #expect(favorite.title == "Old")
+        #expect(favorite.pinnedOrigin == nil)
+    }
+
     @Test func aProfileRemovedOnAnotherMacStaysHereWithItsSpaces() {
         var directory = ProfileDirectory()
         let work = directory.add(name: "Work")

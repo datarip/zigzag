@@ -31,9 +31,10 @@ final class FavoritesView: NSView {
     /// Cards picked in the other grid and rows picked in the list, so a drag from this grid knows its whole set.
     var additionalPickedCount: (() -> Int)?
 
-    /// What a carried card set shows: the stack, and how many cards it holds.
+    /// What a carried card set shows: the stack, and how many cards it holds. One card still shows its count, so a
+    /// plain drag of a single card carries the same badge as a ⌘-clicked one.
     nonisolated static func carriedStack(count: Int) -> CarriedCopy.Stack? {
-        count > 1 ? CarriedCopy.Stack(total: count, folders: 0, tabs: count) : nil
+        count > 0 ? CarriedCopy.Stack(total: count) : nil
     }
 
     /// Draws the window's pick. Cards that have left the grid are not shown.
@@ -47,6 +48,11 @@ final class FavoritesView: NSView {
         }
     }
     #if DEBUG
+    /// For a test: the tiles each reload showed, by page, in order.
+    private(set) var debugReloads: [[UUID]] = []
+
+    func debugClearReloads() { debugReloads = [] }
+
     /// For a script or a test: the slot a drop takes without a pointer.
     func debugSetDrop(_ index: Int?) {
         clearAim()
@@ -389,6 +395,13 @@ final class FavoritesView: NSView {
     func reload(favorites: [(Bookmark, partners: [Bookmark])], selectedID: UUID?, tabs: [UUID: Tab] = [:]) {
         self.selectedID = selectedID
         previewedID = nil
+        #if DEBUG
+        // For a test: what each reload showed, in order. A drop that pins and files in two changes shows the
+        // page as a tile of its own in between.
+        let shown: [UUID] = favorites.flatMap { favorite, partners in [favorite.id] + partners.map(\.id) }
+        debugReloads.append(shown)
+        if debugReloads.count > 200 { debugReloads.removeFirst(debugReloads.count - 200) }
+        #endif
         if tiles.map({ [$0.bookmark?.id] + $0.partners.map(\.id) }) != favorites.map({ [$0.0.id] + $0.partners.map(\.id) }) {
             // The tiles that stay are the same tiles, gliding to their new places; a new one fades in where it lands
             // and one that's gone fades out where it was.
@@ -563,11 +576,6 @@ final class FavoritesView: NSView {
             // The whole set asks the window for its space dot, its space flip and its tree, not just a lone card.
             let overList = self.onDragMove?(favorite, last) ?? false
             copy.showsAlternate = multiple || overList
-
-            // Over the tree's line, the card keeps its fixed lead, so the line's indent shows and the card stays on screen.
-            if let (_, list) = SidebarListView.list(at: last), list.lineScreenRect != nil {
-                copy.hangClearOfLine()
-            }
             // A card drag also asks the target window directly: the card grids' bar or the list's line, and the drop
             // that follows it, come from this answer whichever grid the drag started in. A private window refuses the
             // set before any aim is made.
@@ -588,6 +596,10 @@ final class FavoritesView: NSView {
                     // Held at the tree's edge, the tree scrolls under the pointer as it does for a row.
                     list.externalEdgeAutoscroll(at: last)
                 }
+            }
+            // Over the tree's line, the card keeps its fixed lead, so the line's indent shows and the card stays on screen.
+            if !privateSource, let (_, list) = SidebarListView.list(at: last), list.lineScreenRect != nil {
+                copy.hangClearOfLine()
             }
         }) { released in
             self.scrollNearEdge(at: nil)
@@ -1041,24 +1053,35 @@ final class FavoriteTile: InteractiveView {
     func refreshIcon() {
         guard let bookmark else { return }
         for (i, (partner, view)) in zip(partners, pageIcons.dropFirst()).enumerated() where !isAway(part: i + 1) {
-            if let image = partner.displayIcon {
-                view.image = image
-            } else {
-                // Back to its site's icon, not fetched yet: the one you chose doesn't stay meanwhile.
-                if view.image.map(IconChoice.isPageIcon) == true { view.image = nil }
-                FaviconStore.shared.prefetch(for: partner.url)
-            }
+            showIcon(of: partner, in: view)
         }
         if isAway(part: 0) {
             // Current page's icon: `refreshAwayIcons`.
-        } else if let image = bookmark.displayIcon {
-            icon.image = image
+        } else if showIcon(of: bookmark, in: icon) {
             needsLayout = true
-        } else {
-            if icon.image.map(IconChoice.isPageIcon) == true { icon.image = nil; needsLayout = true }
-            FaviconStore.shared.prefetch(for: bookmark.url)
         }
         refreshAwayIcons()
+    }
+
+    /// A page's saved icon, or the one the tile already shows. A page with neither is asked for once: an unrelated
+    /// reload neither takes the icon away for the globe nor asks a site that already gave none.
+    @discardableResult
+    private func showIcon(of page: Bookmark, in view: FaviconView) -> Bool {
+        if let image = page.displayIcon {
+            guard view.image !== image else { return false }
+            view.image = image
+            return true
+        }
+        // A chosen icon the page no longer has doesn't stay while its site's is fetched. A site's icon already
+        // shown does stay: only the globe, which has no icon yet, waits on the fetch.
+        if view.image.map(IconChoice.isPageIcon) == true {
+            view.image = nil
+            if FaviconStore.shared.mayPrefetch(page.url) { FaviconStore.shared.prefetch(for: page.url) }
+            return true
+        }
+        guard view.image == nil, FaviconStore.shared.mayPrefetch(page.url) else { return false }
+        FaviconStore.shared.prefetch(for: page.url)
+        return false
     }
 
     private func isAway(part: Int) -> Bool { awayParts.indices.contains(part) && awayParts[part] }
@@ -1075,7 +1098,10 @@ final class FavoriteTile: InteractiveView {
             if let now {
                 if view.image !== now { view.image = now; needsLayout = true }
             } else if isAway(part: i) {
-                guard let own = page.displayIcon else { FaviconStore.shared.prefetch(for: page.url); continue }
+                guard let own = page.displayIcon else {
+                    if FaviconStore.shared.mayPrefetch(page.url) { FaviconStore.shared.prefetch(for: page.url) }
+                    continue
+                }
                 if view.image !== own { view.image = own; needsLayout = true }
             }
         }

@@ -239,6 +239,22 @@ import Testing
         }
     }
 
+    /// Removing a pinned page from a folder leaves the folder, with its other page, and returns the page as a tab.
+    @Test func removingAPickedPinnedPageFromAFolderReturnsItAsATab() throws {
+        try inWindow(["0"]) { controller, _, space in
+            for id in Library.shared.bookmarks(in: space).map(\.id) { Library.shared.removeBookmark(id) }
+            let keep = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/folder-keep")!, title: "Keep", to: space))
+            let page = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/folder-page")!, title: "Filed", to: space))
+            let folder = try #require(Library.shared.addFolder(named: "Reading", with: [page.id, keep.id], in: space))
+
+            controller.removePinnedWithUndo([page.id])
+            #expect(Library.shared.bookmark(page.id) == nil)
+            #expect(Library.shared.folder(folder.id)?.bookmarkIDs == [keep.id])
+            #expect(controller.tabManager.tabs(in: space).first?.url == page.url)
+            #expect(controller.sidebarUndo.undoActionName == SidebarMenus.removePinsTitle(1))
+        }
+    }
+
     // MARK: Through the window (#325)
 
     /// A window over a fresh manager, with tabs `titles` in the first space, closed and the library restored after.
@@ -767,6 +783,28 @@ import Testing
             let after = try #require(manager.split(for: back))
             #expect(after.ids == tabsBack.map(\.id))
             #expect(after.shape == shape)
+        }
+    }
+
+    /// Removing one half of a pinned split counts once, returns both pages as the same split, and one undo pins it again.
+    @Test func aPinnedSplitCountsOnceAndReturnsAsASplit() throws {
+        try inWindow(["0", "1"]) { controller, tabs, space in
+            let manager = controller.tabManager
+            manager.makeSplit(tabs[0], with: tabs[1])
+            manager.bookmarkTab(tabs[0], in: space)
+            let marks = tabs.compactMap(\.bookmarkID)
+            #expect(marks.count == 2)
+            #expect(manager.tabs(in: space).isEmpty)
+
+            controller.removePinnedWithUndo([marks[0]])
+            #expect(Library.shared.bookmarks(in: space).isEmpty)
+            #expect(controller.sidebarUndo.undoActionName == SidebarMenus.removePinsTitle(1))
+            #expect(manager.tabs(in: space).map(\.id) == tabs.map(\.id))
+            #expect(manager.split(for: tabs[0])?.ids == tabs.map(\.id))
+
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.pinnedSplit(containing: marks[0])?.ids == marks)
+            #expect(manager.tabs(in: space).isEmpty)
         }
     }
 

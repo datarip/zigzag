@@ -1573,8 +1573,8 @@ final class Library {
     }
 
     /// A pinned page or folder dropped where the drag resolved: the place transaction works out the pages' order and
-    /// every folder's place from the one line, and applies them all at once. Returns false when the drop leaves the tree
-    /// as it was, which is the one case that records nothing.
+    /// every folder's place from the one line, and applies them all at once. Returns false when the drop changes
+    /// nothing: an invalid row, a folder into itself or its own subfolder, or a drop where the row already sits.
     @discardableResult
     func movePinned(_ item: SidebarItem, to drop: SidebarDrop, in spaceID: UUID) -> Bool {
         guard let s = index(of: spaceID) else { return false }
@@ -1592,27 +1592,47 @@ final class Library {
         return true
     }
 
-    /// Several picked pinned cards moved to one tile slot, in grid order, as one change. A split's other pages ride
-    /// with its card. Every folder keeps its pages and its place.
+    /// Several picked pinned cards moved to one tile slot, in grid order, as one change. Each card goes through the
+    /// pinned place transaction, as one drop does, so every folder takes its place on the new page line: a folder
+    /// whose page moved across it sits with that page, not where it sat before. A split's other pages ride with its
+    /// card, and a block of cards keeps the order the grid showed.
     @discardableResult
     func movePinnedTiles(_ ids: [UUID], toSlot slot: Int, in spaceID: UUID) -> Bool {
         guard let s = index(of: spaceID), !ids.isEmpty else { return false }
-        let moving = ids.flatMap { pinnedSplit(containing: $0)?.ids ?? [$0] }.filter { id in
-            spaces[s].bookmarks.contains { $0.id == id }
+        let moving = ids.reduce(into: [UUID]()) { result, id in
+            let lead = pinnedSplit(containing: id)?.left ?? id
+            if !result.contains(lead), spaces[s].bookmarks.contains(where: { $0.id == lead }) { result.append(lead) }
         }
         guard !moving.isEmpty else { return false }
-        let byID = Dictionary(spaces[s].bookmarks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let order = spaces[s].bookmarks.map(\.id)
-        let rest = order.filter { !moving.contains($0) }
         let tiles = pinnedTiles(in: spaceID)
-        let anchor = slot >= 0 && slot < tiles.count ? tiles[slot].0.id : nil
-        let at = anchor.flatMap { a in
-            pinnedSplit(containing: a)?.ids.compactMap { id in rest.firstIndex(of: id) }.min()
-                ?? rest.firstIndex(of: a)
-        } ?? rest.count
-        let next = Array(rest[..<at]) + moving + Array(rest[at...])
-        guard next != order else { return false }
-        spaces[s].bookmarks = next.compactMap { byID[$0] }
+        let at = min(max(0, slot), tiles.count)
+        guard let target = at < tiles.count ? (anchor: tiles[at].0.id, after: false)
+                                            : tiles.last.map({ (anchor: $0.0.id, after: true) }) else { return false }
+        let byID = Dictionary(spaces[s].bookmarks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var place = PinnedPlace(pages: spaces[s].bookmarks.map(\.id), folders: spaces[s].folders ?? [],
+                                splits: spaces[s].pinnedSplits ?? [])
+        var previous: UUID?
+        var changed = false
+        for id in moving {
+            // The first card takes the slot; the rest follow it in grid order.
+            let anchor = previous ?? target.anchor
+            let after = previous != nil || target.after
+            let carried = Set(pinnedSplit(containing: id)?.ids ?? [id])
+            let index = place.index(beside: .bookmark(anchor), after: after, without: carried)
+            let gap: SidebarDropPlace = after
+                ? .gap(above: .bookmark(anchor), below: nil, depth: 0)
+                : .gap(above: nil, below: .bookmark(anchor), depth: 0)
+            let drop = SidebarDrop(section: .bookmarks, index: index, folder: nil, place: gap)
+            if let next = place.moved(.bookmark(id), to: drop) {
+                place = next
+                changed = true
+            }
+            previous = id
+        }
+        guard changed else { return false }
+        spaces[s].bookmarks = place.pages.compactMap { byID[$0] }
+        spaces[s].folders = place.folders.isEmpty ? nil : place.folders
+        keepLive(s)
         commit()
         return true
     }
@@ -1931,7 +1951,7 @@ final class Library {
         // Every folder takes a place before its parent's pages: negative, so a page put in at 0 or more never moves it.
         var result = folders
         let folderIndex = Dictionary(result.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
-        for (parent, sorted) in sortedChildren {
+        for (_, sorted) in sortedChildren {
             for (index, folder) in sorted.enumerated() {
                 if let at = folderIndex[folder.id] { result[at].rank = -(Double(sorted.count) - Double(index)) - 0.5 }
             }

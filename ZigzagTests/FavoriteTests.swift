@@ -754,3 +754,96 @@ struct BookmarkTitleTests {
         plain.close()
     }
 }
+
+/// A library change elsewhere reloads the pinned tiles for their open, selected and away state. It must not ask for
+/// an icon it already has or has already failed to get, which flashed the globe again.
+@MainActor
+struct PinnedTileIconTests {
+    private func withLibrary(_ body: () async throws -> Void) async rethrows {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        try await body()
+    }
+
+    private func window(in space: UUID) -> (BrowserWindowController, TabManager) {
+        let manager = TabManager(spaceID: space)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        controller.window?.orderFront(nil)
+        controller.sidebar.favorites.columnsOverride = 3
+        controller.sidebar.layoutSubtreeIfNeeded()
+        return (controller, manager)
+    }
+
+    @Test func anUnrelatedLibraryChangeDoesNotAskForAMissingIconAgain() async throws {
+        try await withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let space = Library.shared.spaces[0].id
+            let profile = Library.shared.profileID(ofSpace: space)
+            for favorite in Library.shared.favorites(in: profile) { Library.shared.removeBookmark(favorite.id) }
+            for id in Library.shared.bookmarks(in: space).map(\.id) { Library.shared.removeBookmark(id) }
+            // A site with no icon: nothing answers on this port, so its one fetch comes back empty at once.
+            let port = Int.random(in: 40_000...60_000)
+            let url = URL(string: "http://127.0.0.1:\(port)/no-icon")!
+            let pin = try #require(Library.shared.addBookmark(url: url, title: "No Icon", to: space))
+            let (controller, manager) = window(in: space)
+            defer { controller.window?.close(); manager.invalidate() }
+            controller.reloadPinnedTiles()
+            let tile = try #require(controller.sidebar.pinnedTiles.tile(for: pin.id) as? FavoriteTile)
+
+            // The tile asked for the icon, and the fetch came back with nothing.
+            let asked = FaviconStore.shared.debugPrefetchCount(for: url)
+            #expect(asked >= 1)
+            for _ in 0..<300 where FaviconStore.shared.debugIsFetching(url) { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(!FaviconStore.shared.debugIsFetching(url))
+            #expect(!FaviconStore.shared.mayPrefetch(url), "the empty fetch is remembered")
+            let image = tile.pageIcons[0].image
+
+            // An unrelated library change: a page added to a folder, leaving this tile where it was.
+            Library.shared.appendBookmarks([(URL(string: "https://example.com/filed")!, "Filed")], to: space, folders: [["Icon reload"]])
+            controller.reloadPinnedTiles()
+            controller.sidebar.layoutSubtreeIfNeeded()
+
+            #expect(controller.sidebar.pinnedTiles.tile(for: pin.id) === tile)
+            #expect(FaviconStore.shared.debugPrefetchCount(for: url) == asked, "the icon was asked for again")
+            #expect(tile.pageIcons[0].image === image)
+            #expect(tile.pageIcons[0].isLoading == false, "the tile went back to loading")
+        }
+    }
+
+    /// A tab dropped into a folder is pinned and filed as one change, so the tiles never show it as one of their
+    /// own for a moment and reflow.
+    @Test func aTabDroppedIntoAFolderNeverShowsAsATileOfItsOwn() async throws {
+        try await withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let space = Library.shared.spaces[0].id
+            let profile = Library.shared.profileID(ofSpace: space)
+            for favorite in Library.shared.favorites(in: profile) { Library.shared.removeBookmark(favorite.id) }
+            for id in Library.shared.bookmarks(in: space).map(\.id) { Library.shared.removeBookmark(id) }
+            SidebarListView.setCollapsed(space, false)
+            let pins = ["A", "E", "F"].compactMap {
+                Library.shared.addBookmark(url: URL(string: "file:///tmp/tile-\($0).html")!, title: $0, to: space)
+            }
+            let work = try #require(Library.shared.addFolder(named: "Work", with: [], in: space))
+            let (controller, manager) = window(in: space)
+            defer { controller.window?.close(); manager.invalidate() }
+            let tab = manager.newTab(url: URL(string: "file:///tmp/tile-M.html")!, spaceID: space, select: false)
+            controller.reloadPinnedTiles()
+            controller.sidebar.layoutSubtreeIfNeeded()
+            controller.sidebar.pinnedTiles.debugClearReloads()
+
+            let drop = SidebarDrop(section: .bookmarks, index: Library.shared.bookmarks(in: space).count,
+                                   folder: work.id, place: .onto(.folder(work.id)))
+            controller.listPinTab(tab, at: drop, in: space)
+
+            let mark = try #require(tab.bookmarkID)
+            let reloads = controller.sidebar.pinnedTiles.debugReloads
+            #expect(Library.shared.folder(work.id)?.bookmarkIDs == [mark])
+            #expect(reloads.last?.count == pins.count, "the tiles are the pages in no folder: \(reloads)")
+            #expect(!reloads.contains { $0.contains(mark) }, "the tab showed as a tile of its own while it was filed: \(reloads)")
+        }
+    }
+}

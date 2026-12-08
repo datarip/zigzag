@@ -53,6 +53,17 @@ struct CardSetDragTests {
         grid.draggingIDs = grid.markedIDs
     }
 
+    /// Waits for `condition` on the main actor, then returns whether it held. Fixed sleeps hide a moving window. This
+    /// waits for the state the test needs and reports the state it found.
+    private func until(_ seconds: Double = 6, _ condition: () -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return condition()
+    }
+
     @Test func aPickedFavoriteSetDragsAsOneStack() throws {
         try withLibrary {
             let space = Library.shared.spaces[0].id
@@ -92,6 +103,79 @@ struct CardSetDragTests {
             let stack = try #require(FavoritesView.carriedStack(count: grid.draggingIDs.count))
             #expect(stack.total == 3)
         }
+    }
+
+    /// One favorite is one picked row: its carried copy shows "1", not no badge at all.
+    @Test func aSingleFavoriteCardShowsOne() throws {
+        let stack = try #require(FavoritesView.carriedStack(count: 1), "a single favorite still carries a stack")
+        #expect(stack.total == 1)
+        #expect(CarriedCopy.stackText(for: stack) == "1")
+    }
+
+    /// One pinned tile is one picked row: its carried copy shows "1", not no badge at all.
+    @Test func aSinglePinnedTileShowsOne() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let space = Library.shared.spaces[0].id
+            _ = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/p0")!, title: "P0", to: space))
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            controller.reloadPinnedTiles()
+            controller.sidebar.layoutSubtreeIfNeeded()
+            let grid = controller.sidebar.pinnedTiles
+            #expect(grid.tileIDs.count == 1, "the one pin is the grid's one tile")
+            let stack = try #require(FavoritesView.carriedStack(count: grid.tileIDs.count), "a single tile still carries a stack")
+            #expect(stack.total == 1)
+            #expect(CarriedCopy.stackText(for: stack) == "1")
+        }
+    }
+
+    /// The badge is a count and nothing else: the total of every carried item, no noun, no breakdown and no "+".
+    @Test func aCarriedSetsBadgeSaysHowManyAreInIt() {
+        func text(_ total: Int) -> String {
+            CarriedCopy.stackText(for: .init(total: total))
+        }
+        #expect(text(1) == "1")
+        #expect(text(2) == "2", "two items read as their number")
+        #expect(text(5) == "5", "five items read as their number")
+        #expect(text(6) == "6", "six items read as their number")
+        // Two folders and fourteen tabs: the badge counts every item and says only "16".
+        #expect(text(16) == "16")
+        for total in [1, 2, 5, 6, 16, 128] {
+            let shown = text(total)
+            #expect(shown.allSatisfy { !$0.isLetter }, "the badge says no noun, actual \(shown)")
+            #expect(!shown.contains("+"), "the badge has no breakdown, actual \(shown)")
+        }
+    }
+
+    /// The badge keeps one width on a row and a card, fits three digits, and does not grow when the copy changes shape.
+    @Test func aCarriedCountKeepsOneSizeOnRowsAndCards() throws {
+        let appearance = try #require(NSAppearance(named: .aqua))
+        func copy(of size: NSSize, total: Int, alternate: NSSize? = nil) -> CarriedCopy {
+            let alt: (view: NSView, size: NSSize, grab: NSPoint, radius: CGFloat)? = alternate.map {
+                (view: NSView(), size: $0, grab: .zero, radius: 6)
+            }
+            return CarriedCopy(picture: nil, size: size, grab: .zero, at: .zero, appearance: appearance, ground: nil,
+                               radius: 6, stack: .init(total: total), alternate: alt)
+        }
+        let row = copy(of: NSSize(width: 400, height: 34), total: 1, alternate: NSSize(width: 240, height: 90))
+        let card = copy(of: NSSize(width: 240, height: 90), total: 1, alternate: NSSize(width: 400, height: 34))
+        let rowWidth = try #require(row.debugStackBadgeFrame).width
+        let cardWidth = try #require(card.debugStackBadgeFrame).width
+        #expect(rowWidth == cardWidth, "a row and a card show the same width")
+        #expect(rowWidth >= 40, "room for three digits")
+        let three = copy(of: NSSize(width: 240, height: 90), total: 128)
+        let threeWidth = try #require(three.debugStackBadgeFrame).width
+        #expect(threeWidth <= rowWidth, "three digits fit the same pill")
+        row.showsAlternate = true
+        let rowShaped = try #require(row.debugStackBadgeFrame).width
+        row.showsAlternate = false
+        let cardShaped = try #require(row.debugStackBadgeFrame).width
+        #expect(rowShaped == rowWidth && cardShaped == rowWidth, "changing shape does not grow the pill")
     }
 
     @Test func pickedFavoriteCardsReorderAsOneSet() throws {
@@ -1125,7 +1209,10 @@ struct CardSetDragTests {
             #expect(list.debugInsertionLine == nil, "the row takes it whole, with no line")
             try await Task.sleep(for: .milliseconds(150))
             #expect((list.groupRow(group) as? FolderRowView)?.isDropTarget == true, "the group row lights")
-            let groupDrop = grid.onDrop?(favorites[0], rowPoint)
+            // The window can be moved while the drag rests, so the drop reads the row's point again.
+            let liveRow = try #require(rows(list)["group:Card Group"])
+            let dropPoint = point(liveRow, in: window)
+            let groupDrop = grid.onDrop?(favorites[0], dropPoint)
             #expect(groupDrop?.handled == true)
             #expect(manager.tabs(inGroup: group).map(\.title) == ["Member", "Group One", "Group Two"],
                     "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
@@ -1175,17 +1262,29 @@ struct CardSetDragTests {
         let grid = controller.sidebar.favorites
         try pick(grid, favorites.map(\.id))
         let groupRow = try #require(rows(list)["group:Closed Group"])
-        let point = point(groupRow, in: window)
-        _ = grid.onDragMove?(favorites[0], point)
+        let startPoint = self.point(groupRow, in: window)
+        // The real drag calls the grid's begin, then on every move the grid's handler and the list's own hover.
+        grid.onDragBegin?(favorites[0])
+        _ = grid.onDragMove?(favorites[0], startPoint)
+        list.externalHover(at: startPoint, allowsPinned: true, carrying: .bookmark(favorites[0].id), closingAutoOpened: false)
         let row = try #require(list.groupRow(group) as? FolderRowView)
-        try await Task.sleep(for: .milliseconds(250))
+        let lit = await until { row.isDropTarget && row.debugDropFlashes == 2 }
+        #expect(lit, "the closed group row takes the card set and flashes twice while it rests, actual target \(row.isDropTarget), flashes \(row.debugDropFlashes)")
         #expect(row.isDropTarget, "the closed group row takes the card set")
         #expect(row.debugDropFlashes == 2, "it flashes twice while the set rests on it")
-        try await Task.sleep(for: .milliseconds(1400))
+        let opened = await until { manager.group(group)?.isOpen == true }
+        #expect(opened, "it opens so the set can go inside, actual open \(String(describing: manager.group(group)?.isOpen))")
         #expect(manager.group(group)?.isOpen == true, "it opens so the set can go inside")
-        // Still over the row, the set re-resolves inside the now-open group and lands there.
-        _ = grid.onDragMove?(favorites[0], point)
-        let dropped = grid.onDrop?(favorites[0], point)
+        // Still over the row, the set re-resolves inside the now-open group and lands there. The pointer is read again
+        // from the live row, because the window can settle or move while the group opens.
+        let openPoint = point(try #require(rows(list)["group:Closed Group"]), in: window)
+        _ = grid.onDragMove?(favorites[0], openPoint)
+        list.externalHover(at: openPoint, allowsPinned: true, carrying: .bookmark(favorites[0].id), closingAutoOpened: false)
+        let onto = await until { list.externalDropTarget?.group == group }
+        #expect(onto, "the set resolves inside the now-open group, actual \(String(describing: list.externalDropTarget))")
+        #expect(list.externalDropTarget?.group == group, "the set re-resolves inside the now-open group")
+        let dropped = grid.onDrop?(favorites[0], openPoint)
+        grid.onDragEnd?(false)
         #expect(dropped?.handled == true)
         #expect(manager.tabs(inGroup: group).map(\.title) == ["Second", "Third", "Closed One", "Closed Two"],
                 "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
@@ -2283,6 +2382,32 @@ struct CardSetDragTests {
         }
     }
 
+    /// A live folder alone offers Move to Space, and its feed goes with it, undoably.
+    @Test func rightClickOnALiveFolderOffersMoveToSpace() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let folder = try #require(Library.shared.addLiveFolder(named: "Live Menu",
+                                                                   source: .feed(URL(string: "https://example.com/live/menu")!),
+                                                                   limit: 25, namedByFeed: false, in: space))
+            Library.shared.setLiveItems([LiveItem(key: "p0", url: URL(string: "https://example.com/live/menu/0")!,
+                                                  title: "Live Menu Page", bookmarkID: UUID())], ofFolder: folder.id)
+            let target = Library.shared.addSpace(name: "Live menu space").id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            let menu = try #require(SidebarMenus.folderMenu(for: try #require(Library.shared.folder(folder.id)),
+                                                            controller: controller))
+            let move = try #require(menuItem("Move to Space", in: menu), "a live folder offers Move to Space")
+            let targetItem = try #require(move.submenu.flatMap { menuItem("Live menu space", in: $0) })
+            choose(targetItem)
+            #expect(Library.shared.spaceID(ofFolder: folder.id) == target)
+            #expect(Library.shared.allBookmarkIDs(inFolder: folder.id).count == 1, "its page travels with it")
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.spaceID(ofFolder: folder.id) == space)
+        }
+    }
+
     @Test func rightClickMoveToTabsTakesThePickedPinnedRows() throws {
         try withLibrary {
             let space = Library.shared.spaces[0].id
@@ -2435,8 +2560,9 @@ struct NestedRunSpaceDotTests {
 
     private func dropOnDot(_ title: String, to space: UUID, in controller: BrowserWindowController) throws -> TouchCarry {
         let dot = try #require(controller.sidebar.dot(for: space))
-        let window = try #require(controller.window)
-        let point = window.convertPoint(toScreen: dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil))
+        // The dot is in this window, so the finger takes its point there: a screen point here goes stale when the
+        // window is moved, as a window manager does.
+        let point = dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil)
         let finger = TouchCarry()
         TouchCarry.starting = finger
         #expect(controller.sidebar.list.debugBeginDrag("tab:\(title)"), "the row starts its drag")
@@ -2551,11 +2677,6 @@ struct NestedRunSpaceDotTests {
         }
     }
 
-    /// A screen point from a list row's frame in the window's top-left points.
-    private func screenPoint(_ topLeft: NSPoint, in window: NSWindow) -> NSPoint {
-        window.convertPoint(toScreen: NSPoint(x: topLeft.x, y: window.frame.height - topLeft.y))
-    }
-
     private func rows(_ list: SidebarListView) -> [String: NSRect] {
         Dictionary(uniqueKeysWithValues: list.debugRows().map { ($0.0, $0.1) })
     }
@@ -2565,8 +2686,9 @@ struct NestedRunSpaceDotTests {
     private func dragToDotAndSwitch(_ title: String, to space: UUID,
                                     in controller: BrowserWindowController) async throws -> TouchCarry {
         let dot = try #require(controller.sidebar.dot(for: space))
-        let window = try #require(controller.window)
-        let point = window.convertPoint(toScreen: dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil))
+        // The dot is in this window, so the finger takes its point there: a screen point here goes stale when the
+        // window is moved, as a window manager does.
+        let point = dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil)
         let finger = TouchCarry()
         TouchCarry.starting = finger
         #expect(controller.sidebar.list.debugBeginDrag("tab:\(title)"), "the row starts its drag")
@@ -2576,12 +2698,13 @@ struct NestedRunSpaceDotTests {
         return finger
     }
 
-    /// The end of the Tabs section as it shows now: below the last tab row, where the drop line sits after it.
+    /// The end of the Tabs section as it shows now: below the last tab row, where the drop line sits after it. The
+    /// finger takes a window point: a screen point here goes stale when a window manager moves the window.
     private func endOfTabsPoint(in controller: BrowserWindowController) throws -> NSPoint {
         let window = try #require(controller.window)
         let tabs = rows(controller.sidebar.list).filter { $0.key.hasPrefix("tab:") }
         let last = try #require(tabs.max { $0.value.maxY < $1.value.maxY }?.value)
-        return screenPoint(NSPoint(x: last.midX, y: last.maxY + 8), in: window)
+        return NSPoint(x: last.midX, y: window.frame.height - (last.maxY + 8))
     }
 
     /// A run dropped at the end of the Tabs section after the dot already switched the space keeps its hierarchy and
@@ -2701,8 +2824,7 @@ struct NestedRunSpaceDotTests {
             defer { finger.cancel() }
             // Let go on the dot after the switch, as the step before did.
             let dot = try #require(controller.sidebar.dot(for: other))
-            let window = try #require(controller.window)
-            let point = window.convertPoint(toScreen: dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil))
+            let point = dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil)
             finger.release(at: point)
             #expect(manager.tabs(in: other).map(\.id) == [plain.id, target.id],
                     "actual \(manager.tabs(in: other).map(\.displayTitle))")

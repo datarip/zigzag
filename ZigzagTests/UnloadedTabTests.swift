@@ -603,6 +603,8 @@ import WebKit
         manager.select(sleeper)
         let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 600))
         defer { controller.window?.close() }
+        // A visible window lets WebKit autoplay the silent page the test needs playing before it sleeps.
+        controller.window?.makeKeyAndOrderFront(nil)
         #expect(await until { sleeper.title == "played" })
         // A tab playing sound doesn't sleep, nor one whose sound followed you into the mini player.
         _ = await until { sleeper.isPlayingAudio }
@@ -668,6 +670,49 @@ import WebKit
         data.append(contentsOf: Array("data".utf8)); put(bytes)
         data.append(Data(count: Int(bytes)))
         return data
+    }
+
+    /// Closing a grouped tab closes it in one step even while it plays sound or holds text you typed: the row goes,
+    /// and nothing keeps its page awake.
+    @Test func aGroupedTabKeptAwakeBySoundStillClosesInOneStep() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("close-stage-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Self.silentWAV().write(to: folder.appendingPathComponent("silent.wav"))
+        let page = folder.appendingPathComponent("sound.html")
+        try """
+        <title>waiting</title><textarea id="draft"></textarea>
+        <audio id="a" loop src="silent.wav"></audio>
+        <script>document.getElementById('a').play().then(() => document.title = 'played', () => document.title = 'blocked');</script>
+        """.write(to: page, atomically: true, encoding: .utf8)
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let other = Tab(url: nil, title: "Other", spaceID: space)
+        let tab = Tab(url: page, title: "Sound", spaceID: space)
+        manager.adopt([other, tab], in: space)
+        manager.select(tab)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        defer { controller.window?.close() }
+        controller.window?.makeKeyAndOrderFront(nil)
+        let group = try #require(manager.makeGroup(with: [tab], name: "G"))
+        #expect(await until { tab.isPlayingAudio })
+        // Text you typed, as the page's own reader finds it.
+        _ = try await tab.webView?.evaluateJavaScript("""
+        const field = document.getElementById('draft');
+        field.value = 'a draft';
+        window.__zigzagTyped.add(field);
+        true
+        """, in: nil, contentWorld: .defaultClient)
+        tab.readPageState()
+        #expect(await until { tab.pageState?.hasTypedText == true })
+        #expect(tab.staysAwake == .sound)
+        controller.closeWithUndo(tab)
+        #expect(tab.isClosed)
+        #expect(await until { !tab.isLoaded })
+        #expect(!manager.tabs(in: space).contains { $0 === tab })
+        #expect(manager.tabs(inGroup: group).isEmpty)
+        #expect(manager.closedTabRecords.count == 1)
     }
 
     /// Settings keeps its view when it sleeps, so closing the tab in front of it doesn't rebuild it (#357).

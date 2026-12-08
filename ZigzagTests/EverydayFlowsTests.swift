@@ -744,13 +744,13 @@ import WebKit
         }
     }
 
-    /// tabs.md: "A plain click on a row with rows picked → they let go, and that row's page is selected and shown."
-    @Test func aPlainClickOnARowGoesToJustThatOne() async throws {
+    /// tabs.md: "A plain click on a row outside the pick → the rest let go, and that row's page is selected and shown."
+    @Test func aPlainClickOnARowOutsideThePickGoesToJustThatOne() async throws {
         try await inWindow(["A", "B", "C"]) { controller, tabs in
             let list = controller.sidebar.list
             let window = try #require(controller.window)
-            list.selectAll(nil)
-            #expect(list.marked.count == 3)
+            list.mark(pages: [tabs[0], tabs[1]])
+            #expect(list.marked.count == 2)
             let row = try #require(list.row(for: tabs[2]) as? TabRowView)
             let point = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
             let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
@@ -759,6 +759,24 @@ import WebKit
             #expect(list.marked.isEmpty)
             #expect(controller.tabManager.selectedTab === tabs[2])
             await expectRows(controller, ["A", "B", "*C"])
+        }
+    }
+
+    /// tabs.md: "A plain click on a row in the pick → it opens and the pick stays."
+    @Test func aPlainClickOnAPickedRowKeepsThePick() async throws {
+        try await inWindow(["A", "B", "C"]) { controller, tabs in
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            list.selectAll(nil)
+            #expect(list.marked.count == 3)
+            let row = try #require(list.row(for: tabs[1]) as? TabRowView)
+            let point = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+            let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+                                                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            row.onClick?(click)
+            #expect(list.marked.count == 3, "the pick stays")
+            #expect(controller.tabManager.selectedTab === tabs[1])
+            await expectRows(controller, ["A", "*B", "C"])
         }
     }
 

@@ -7,6 +7,98 @@ extension BrowserWindowController: NSMenuItemValidation {
     /// The page on screen; nil while another sharing window shows it (#162).
     var selectedWebView: WKWebView? { selectedTab.flatMap { tabManager.isShownElsewhere($0) ? nil : $0.webView } }
 
+    // MARK: What an action acts on
+
+    /// One page a menu action acts on, with the row or card it came from. `item` is nil for the tab on screen.
+    struct ActionPage {
+        let item: SidebarItem?
+        let tab: Tab?
+        let url: URL?
+        let title: String?
+        /// What Copy Link as Markdown writes: the tab's shown address, or the address a pin was saved with.
+        let markdownURL: URL?
+    }
+
+    /// The picked rows and cards, in sidebar order. Empty means nothing is picked and the tab on screen is the target.
+    func actionItems() -> [SidebarItem] {
+        pickedSidebarItems(with: sidebar.list.marked)
+    }
+
+    /// What the page actions act on. Picked rows and cards always win over the tab on screen; with none picked it is
+    /// that tab alone. A tab's split pages each count.
+    func actionPages() -> [ActionPage] {
+        let items = actionItems()
+        guard !items.isEmpty else {
+            guard let tab = selectedTab else { return [] }
+            return [ActionPage(item: nil, tab: tab, url: tab.url, title: tab.displayTitle, markdownURL: tab.shownURL)]
+        }
+        var pages: [ActionPage] = []
+        for item in items {
+            switch item {
+            case .tab(let id):
+                guard let tab = tabManager.tab(with: id) else { continue }
+                for pane in tabManager.panes(of: tab) {
+                    pages.append(ActionPage(item: item, tab: pane, url: pane.url, title: pane.displayTitle,
+                                            markdownURL: pane.shownURL))
+                }
+            case .bookmark(let id):
+                guard let bookmark = Library.shared.bookmark(id) else { continue }
+                pages.append(ActionPage(item: item, tab: tabManager.bookmarkTab(for: id), url: bookmark.url,
+                                        title: bookmark.title, markdownURL: bookmark.url))
+            default:
+                continue
+            }
+        }
+        return pages
+    }
+
+    /// The picked pinned pages that are real pins. A live folder's page belongs to its feed: it is never unpinned,
+    /// filed or moved, so it stays out of every pin-shaped action.
+    private func markedRealPins(_ items: [SidebarItem]) -> [UUID] {
+        markedPinRows(items).filter { !Library.shared.isLivePage($0) }
+    }
+
+    /// Whether ⌘D would change anything for the picked set: pin an unpinned tab, unpin a pin, or take a favorite
+    /// back to the tabs.
+    private var canChangeSavedStateOfMark: Bool {
+        let items = actionItems()
+        guard !items.isEmpty, !tabManager.isPrivate else { return false }
+        if markedTabRows(items).contains(where: { $0.bookmarkID == nil && $0.url != nil && tabManager.canPin($0) }) {
+            return true
+        }
+        return !markedRealPins(items).isEmpty
+    }
+
+    /// Whether Pin Tab to Folder… would file anything for the picked set.
+    private var canFileMark: Bool {
+        let items = actionItems()
+        guard !items.isEmpty, !tabManager.isPrivate else { return false }
+        return !markedTabRows(items).isEmpty || !markedRealPins(items).isEmpty
+    }
+
+    /// The File menu's name for ⌘D over a picked set: Pin n Tabs, Unpin n Tabs or Move to Tabs. Nil for a mixed set,
+    /// which keeps the tab on screen's name.
+    private func savedStateTitle(forMark items: [SidebarItem]) -> String? {
+        let tabs = markedTabRows(items)
+        let pins = markedRealPins(items)
+        let unsaved = tabs.filter { $0.bookmarkID == nil }
+        let favorites = pins.filter { Library.shared.isFavorite($0) }
+        let pinned = pins.filter { !Library.shared.isFavorite($0) }
+        if unsaved.isEmpty, pinned.isEmpty, !favorites.isEmpty {
+            return favorites.count == 1 ? String(localized: "Move to Tabs", comment: "Menu bar item: moves the favorite back to the tabs.")
+                : String(localized: "Unpin \(favorites.count) Tabs", comment: "Menu item for several picked pinned pages")
+        }
+        if unsaved.isEmpty, favorites.isEmpty, !pinned.isEmpty {
+            return pinned.count == 1 ? String(localized: "Unpin Tab", comment: "Menu bar item: unpins the tab.")
+                : String(localized: "Unpin \(pinned.count) Tabs", comment: "Menu item for several picked pinned pages")
+        }
+        if favorites.isEmpty, pinned.isEmpty, !unsaved.isEmpty {
+            return unsaved.count == 1 ? String(localized: "Pin Tab", comment: "Menu bar item: pins the tab.")
+                : String(localized: "Pin \(unsaved.count) Tabs", comment: "Menu item for several picked tabs: pins them into Pinned, at the end of it.")
+        }
+        return nil
+    }
+
     // MARK: File
 
     /// Pressing the same shortcut again closes the command bar, like Raycast.
@@ -40,8 +132,9 @@ extension BrowserWindowController: NSMenuItemValidation {
         if window?.firstResponder is NSText { return }
         // Cards and rows picked in the sidebar act first, whatever has the keys: the cards' pages unload and the picked
         // tabs close. Only with no pick does ⌘W close the selected tab.
-        if hasCardPicks || !sidebar.list.marked.isEmpty {
-            closeMarked(pickedSidebarItems(with: sidebar.list.marked))
+        let picked = actionItems()
+        if !picked.isEmpty {
+            closeMarked(picked)
             return
         }
         guard let tab = selectedTab else {
@@ -214,14 +307,18 @@ extension BrowserWindowController: NSMenuItemValidation {
     // MARK: Edit
 
     @objc func copyPageURL(_ sender: Any?) {
-        guard let tab = selectedTab, let url = tab.url else { return }
-        copyLink(url, title: tab.displayTitle)
+        let pages = actionPages().filter { $0.url != nil }
+        guard !pages.isEmpty else { return }
+        // One page copies as it always has; a picked set copies each address on its own line.
+        copyLinks(pages.map { (url: $0.url!, title: $0.title) })
     }
 
     @objc func copyPageURLAsMarkdown(_ sender: Any?) {
-        guard let tab = selectedTab, let url = tab.shownURL else { return }
+        let pages = actionPages().filter { $0.markdownURL != nil }
+        guard !pages.isEmpty else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(CleanLink.markdown(url, title: tab.displayTitle), forType: .string)
+        NSPasteboard.general.setString(pages.map { CleanLink.markdown($0.markdownURL!, title: $0.title ?? "") }
+            .joined(separator: "\n"), forType: .string)
         Toast.show(String(localized: "Markdown link copied", comment: "Toast after the page's title and address are copied as a Markdown link."), symbol: "link", in: self)
     }
 
@@ -266,9 +363,9 @@ extension BrowserWindowController: NSMenuItemValidation {
         BrowserRootView.sidebarOnRight.toggle()
     }
 
-    @objc func reloadPage(_ sender: Any?) { selectedTab?.reload() }
-    @objc func reloadPageFromOrigin(_ sender: Any?) { selectedTab?.reloadFromOrigin() }
-    @objc func stopLoading(_ sender: Any?) { selectedTab?.stopLoading() }
+    @objc func reloadPage(_ sender: Any?) { for tab in actionPages().compactMap(\.tab) { tab.reload() } }
+    @objc func reloadPageFromOrigin(_ sender: Any?) { for tab in actionPages().compactMap(\.tab) { tab.reloadFromOrigin() } }
+    @objc func stopLoading(_ sender: Any?) { for tab in actionPages().compactMap(\.tab) { tab.stopLoading() } }
 
     @objc func zoomIn(_ sender: Any?) {
         if zoomReader(1) { return }
@@ -504,10 +601,10 @@ extension BrowserWindowController: NSMenuItemValidation {
     // MARK: History
 
     @objc func goBack(_ sender: Any?) {
-        selectedTab?.goBack()
+        for tab in actionPages().compactMap(\.tab) { tab.goBack() }
     }
     @objc func goForward(_ sender: Any?) {
-        selectedTab?.goForward()
+        for tab in actionPages().compactMap(\.tab) { tab.goForward() }
     }
 
     // MARK: Saving
@@ -518,6 +615,8 @@ extension BrowserWindowController: NSMenuItemValidation {
     /// File › Pin Tab (⌘D): the quick pin, into the space you're in at the end of its Pinned pages. ⇧⌘D is its own
     /// item, `savePageToFolder`.
     @objc func toggleBookmark(_ sender: Any?) {
+        let items = actionItems()
+        if !items.isEmpty { toggleSavedState(ofMarked: items); return }
         guard let tab = selectedTab else { return }
         // A menu item's click keeps ⇧ held while it runs: the tab menu's Pin Tab asks where, like ⇧⌘D. Keys given to
         // Pin Tab in Settings may hold ⇧ themselves, so a key press never asks.
@@ -532,25 +631,59 @@ extension BrowserWindowController: NSMenuItemValidation {
     /// File › Pin Tab to Folder… (⇧⌘D): asks where in the space the page goes, with a folder or a new one, and its
     /// name. No other space is offered.
     @objc func savePageToFolder(_ sender: Any?) {
+        let items = actionItems()
+        if !items.isEmpty {
+            // A live folder's page stays in its feed: the file actions skip it, as the marked menu does.
+            let fileable = items.filter { item in
+                if case .bookmark(let id) = item { return !Library.shared.isLivePage(id) }
+                return true
+            }
+            guard !fileable.isEmpty else { return }
+            let tabs = markedTabRows(fileable).filter { $0.bookmarkID == nil }
+            if fileable.count == 1, let tab = tabs.first {
+                save(tab, request: .picker)
+            } else {
+                fileMarked(fileable, in: nil)
+            }
+            return
+        }
         guard let tab = selectedTab else { return }
         save(tab, request: .picker)
     }
 
-    /// The star at the end of the address (#326): a quick pin, or with ⇧ held the picker ⇧⌘D opens.
+    /// The star at the end of the address (#326): a quick pin, or with ⇧ held the picker ⇧⌘D opens. With rows picked,
+    /// the star acts on them, as ⌘D does.
     func saveFromStar() {
+        if !actionItems().isEmpty { toggleBookmark(nil); return }
         guard let tab = selectedTab else { return }
         save(tab, request: SavePath.request(for: .star, shiftHeld: Self.shiftHeld))
     }
 
     /// A quick pin from a tab's menu, or the picker with ⇧ held; also how an unsaved page is pinned from the command
-    /// bar's Unpin, so both ends share one path.
+    /// bar's Unpin, so both ends share one path. The tab is named by the caller, so it is the target.
     @discardableResult
     func saveFromPageMenu(_ tab: Tab) -> Bool {
         save(tab, request: SavePath.request(for: .pageMenu, shiftHeld: Self.shiftHeld))
     }
 
+    /// A picked set's saved state toggled as ⌘D does: each picked tab pins, each picked pinned page unpins, and each
+    /// picked favorite goes back to the tabs. A live folder's page is its feed's and is left as it is. The tab on
+    /// screen is left alone.
+    func toggleSavedState(ofMarked items: [SidebarItem]) {
+        guard !tabManager.isPrivate else { return }
+        let tabs = markedTabRows(items).filter { $0.bookmarkID == nil }
+        let pins = markedRealPins(items)
+        let favorites = pins.filter { Library.shared.isFavorite($0) }
+        let pinned = pins.filter { !Library.shared.isFavorite($0) }
+        // Pins first, so the tabs' new rows are the ones left picked.
+        if !pinned.isEmpty { unpinMarked(pinned) }
+        if !favorites.isEmpty { removeFavoritesWithUndo(favorites) }
+        if !tabs.isEmpty { pinMarked(tabs) }
+    }
+
     /// A pinned page out of Pinned, back among the tabs, and an unpinned one pinned: what the command bar and a pinned
-    /// page's menu run. Pins and favorites are shared, so a private window never writes.
+    /// page's menu run. The tab is named by the caller, so it is the target. Pins and favorites are shared, so a private
+    /// window never writes.
     @discardableResult
     func toggleSavedState(of tab: Tab) -> Bool {
         guard !tabManager.isPrivate else { return false }
@@ -902,17 +1035,19 @@ extension BrowserWindowController: NSMenuItemValidation {
         }
     }
     @objc func toggleMute(_ sender: Any?) {
-        guard let tab = selectedTab else { return }
-        tab.setMuted(!tab.isMuted)
+        for tab in actionPages().compactMap(\.tab) { tab.setMuted(!tab.isMuted) }
     }
     @objc func closeOtherTabs(_ sender: Any?) { closeManyWithUndoToast(otherTabs) }
     @objc func closeTabsBelow(_ sender: Any?) { closeManyWithUndoToast(tabsBelow) }
 
-    /// The space's tabs but the one you're on and its split partner. Pinned pages never count: on one, it's every tab.
+    /// The space's tabs but the picked ones, or but the one you're on and its split partner. A picked set keeps every
+    /// picked tab and its splits; with only picked pins, the tab on screen stays the reference. Pinned pages never
+    /// count: on one, it's every tab.
     var otherTabs: [Tab] {
         guard let tab = selectedTab else { return [] }
-        let panes = tabManager.panes(of: tab)
-        return tabManager.currentTabs.filter { page in !panes.contains { $0 === page } }
+        let picked = Set(markedCloseTabs(actionItems()).map(\.id))
+        let panes = picked.isEmpty ? Set(tabManager.panes(of: tab).map(\.id)) : picked
+        return tabManager.currentTabs.filter { !panes.contains($0.id) }
     }
 
     /// The tabs under the one you're on. Every tab is under a pinned page or favorite.
@@ -1000,6 +1135,8 @@ extension BrowserWindowController: NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let tab = selectedTab
+        let pages = actionPages()
+        let actionTabs = pages.compactMap(\.tab)
         // ⌘← and ⌘→ (the hidden Back and Forward) in a text field or a page: BrowserWindow decides whether they move
         // the cursor, and the menu mustn't take them first.
         if item.isHidden, item.action == #selector(goBack(_:)) || item.action == #selector(goForward(_:)),
@@ -1013,11 +1150,17 @@ extension BrowserWindowController: NSMenuItemValidation {
             // Zigzag Mini names it Open in Zigzag while it's in front; here it's itself again.
             item.title = Self.openFileTitle
             return true
-        case #selector(goBack(_:)): return tab?.canGoBackOrReturn ?? false
-        case #selector(goForward(_:)): return tab?.canGoForward ?? false
+        case #selector(goBack(_:)): return actionTabs.contains { $0.canGoBackOrReturn }
+        case #selector(goForward(_:)): return actionTabs.contains { $0.canGoForward }
         case #selector(takePageScreenshot(_:)): return capture.isActive || capture.canBegin
-        case #selector(reloadPage(_:)), #selector(reloadPageFromOrigin(_:)), #selector(copyPageURL(_:)), #selector(copyPageURLAsMarkdown(_:)),
-             #selector(printPage(_:)), #selector(exportAsPDF(_:)), #selector(showFindBar(_:)), #selector(showWebInspector(_:)), #selector(showJavaScriptConsole(_:)), #selector(inspectElement(_:)),
+        case #selector(reloadPage(_:)), #selector(reloadPageFromOrigin(_:)):
+            return !actionTabs.isEmpty
+        case #selector(copyPageURL(_:)):
+            return pages.contains { $0.url != nil }
+        case #selector(copyPageURLAsMarkdown(_:)):
+            return pages.contains { $0.markdownURL != nil }
+        case #selector(printPage(_:)), #selector(exportAsPDF(_:)), #selector(showFindBar(_:)), #selector(zoomIn(_:)), #selector(zoomOut(_:)),
+             #selector(actualSize(_:)), #selector(showWebInspector(_:)), #selector(showJavaScriptConsole(_:)), #selector(inspectElement(_:)),
              #selector(viewSource(_:)), #selector(duplicateTab(_:)),
              #selector(useSelectionForFind(_:)), #selector(jumpToSelection(_:)):
             return tab != nil
@@ -1026,7 +1169,7 @@ extension BrowserWindowController: NSMenuItemValidation {
             return tab != nil && tab?.quickLookViewer?.zooms != false
         case #selector(findNextMatch(_:)), #selector(findPreviousMatch(_:)):
             return tab != nil && findBar.hasQuery
-        case #selector(stopLoading(_:)): return tab?.isLoading ?? false
+        case #selector(stopLoading(_:)): return actionTabs.contains { $0.isLoading }
         case #selector(suspendPage(_:)): return tab.map(tabManager.maySuspend) ?? false
         case #selector(closeSplitView(_:)): return tab.map { tabManager.split(for: $0) != nil } ?? false
         case #selector(zoomPane(_:)):
@@ -1041,7 +1184,7 @@ extension BrowserWindowController: NSMenuItemValidation {
             return split != nil && split?.isGroup == false
         case #selector(closeTab(_:)):
             // Says how many when ⌘W would close or unload several picked rows or cards.
-            let picked = pickedSidebarItems(with: sidebar.list.marked)
+            let picked = actionItems()
             let count = picked.isEmpty ? 1 : closingCount(picked)
             item.title = count > 1 ? String(localized: "Close \(count) Tabs", comment: "File menu item while several sidebar rows are picked")
                 : String(localized: "Close Tab", comment: "File menu item")
@@ -1063,18 +1206,20 @@ extension BrowserWindowController: NSMenuItemValidation {
         case #selector(toggleBookmark(_:)):
             // Same names as the sidebar menus.
             let pinsPair = tab.map(tabManager.pinsSplit) ?? false
-            item.title = tab?.isFavorite == true ? String(localized: "Move to Tabs", comment: "Menu bar item: moves the favorite back to the tabs.")
+            item.title = savedStateTitle(forMark: actionItems()) ?? (tab?.isFavorite == true ? String(localized: "Move to Tabs", comment: "Menu bar item: moves the favorite back to the tabs.")
                 : tab?.bookmarkID.flatMap(Library.shared.pinnedGroup(containing:)) != nil ? String(localized: "Unpin Group", comment: "Menu bar item: unpins the whole pinned group the tab is in.")
                 : tab?.bookmarkID.flatMap(Library.shared.pinnedSplit(containing:)) != nil ? String(localized: "Unpin Split View", comment: "Item in a pinned tab's context menu in the sidebar: takes both pages of a pinned split view out of Pinned.")
                 : tab?.bookmarkID != nil ? String(localized: "Unpin Tab", comment: "Menu bar item: unpins the tab.")
                 : tab.map(tabManager.pinsGroup) == true ? String(localized: "Pin Group", comment: "Menu bar item: pins the whole group of tabs the tab is in, as a folder.")
                 : pinsPair ? String(localized: "Pin Split View", comment: "Menu bar item: pins both pages of the split view.")
-                : String(localized: "Pin Tab", comment: "Menu bar item: pins the tab.")
-            return canPinFromMenu(tab)
+                : String(localized: "Pin Tab", comment: "Menu bar item: pins the tab."))
+            let markedItems = actionItems()
+            return markedItems.isEmpty ? canPinFromMenu(tab) : canChangeSavedStateOfMark
         case #selector(savePageToFolder(_:)):
             // ⇧⌘D: the same save, asking where in the space it goes. One word for the verb, everywhere.
             item.title = String(localized: "Pin Tab to Folder…", comment: "File menu item, with ⇧⌘D: pins the page you're on, asking which folder of the space it goes in and what it's called.")
-            return canPinFromMenu(tab)
+            let markedItems = actionItems()
+            return markedItems.isEmpty ? canPinFromMenu(tab) : canFileMark
         case #selector(addToFavorites(_:)):
             return tab?.url != nil && tab.map { tabManager.canPin($0, keepingGroup: false) } == true && tab?.isFavorite != true && !tabManager.isPrivate
         case #selector(toggleDevelopmentSite(_:)):
@@ -1112,8 +1257,10 @@ extension BrowserWindowController: NSMenuItemValidation {
                                                   : String(localized: "Translate Page", comment: "Menu bar item: translates the page.")
             return tab?.url != nil
         case #selector(toggleMute(_:)):
-            item.title = tab?.isMuted == true ? String(localized: "Unmute Tab", comment: "Menu bar item: turns the tab's sound back on.") : String(localized: "Mute Tab", comment: "Menu bar item: silences the tab.")
-            return tab != nil
+            item.title = !actionTabs.isEmpty && actionTabs.allSatisfy(\.isMuted)
+                ? String(localized: "Unmute Tab", comment: "Menu bar item: turns the tab's sound back on.")
+                : String(localized: "Mute Tab", comment: "Menu bar item: silences the tab.")
+            return !actionTabs.isEmpty
         case #selector(moveTabUp(_:)): return tabMoveTarget(by: -1) != nil
         case #selector(moveTabDown(_:)): return tabMoveTarget(by: 1) != nil
         case #selector(nestTab(_:)): return selectedTab.flatMap { tabManager.nestedArrangement(of: $0, deeper: true) } != nil

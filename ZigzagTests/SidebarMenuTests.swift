@@ -327,17 +327,6 @@ struct SidebarMenuTests {
 /// with close last, only items that would do something, and the menu bar's keys on the tab you're on.
 @MainActor
 struct SidebarRowMenuTests {
-
-    /// A live folder and its pages, newest first, in a space.
-    private func livePages(_ titles: [String], in space: UUID) throws -> (folder: BookmarkFolder, pages: [UUID]) {
-        let source = LiveSource.feed(URL(string: "https://example.com/menu/live/\(UUID().uuidString)")!)
-        let folder = try #require(Library.shared.addLiveFolder(named: "News", source: source, limit: 25, namedByFeed: false, in: space))
-        LiveFolders.shared.apply(.entries(titles.enumerated().map { i, title in
-            LiveFeed.Entry(key: "page-\(i)", url: URL(string: "https://example.com/menu/live/\(folder.id)/\(i)")!, title: title)
-        }, title: nil, feed: nil, validators: .init()), to: folder.id)
-        return (try #require(Library.shared.folder(folder.id)), try #require(Library.shared.folder(folder.id)).bookmarkIDs)
-    }
-
     /// A window over a fresh manager with tabs `titles` in the first space and a second space to move to; the
     /// library is restored after.
     /// `local`: blank pages, so tabs can be woken without reaching the network.
@@ -853,6 +842,7 @@ struct SidebarRowMenuTests {
             try run(menu.items.first { $0.title == SidebarMenus.removePinsTitle(1) })
             #expect(Library.shared.bookmark(pin.id) == nil)
             #expect(Library.shared.isFavorite(favorite.id))
+            #expect(controller.tabManager.tabs(in: space).first?.url == pin.url)
         }
     }
 
@@ -1448,7 +1438,7 @@ struct SidebarRowMenuTests {
                                               validators: .init()), to: folder.id)
             let shown = try #require(Library.shared.folder(folder.id))
             #expect(titles(SidebarMenus.folderMenu(for: shown, controller: controller))
-                    == ["Updated Just Now", "-", "Open All in Tabs", "-", "Close Folder", "-", "Mark All as Read", "Refresh Now", "-", "Edit…", SidebarMenus.changeIconTitle, "-", "Delete Live Folder"])
+                    == ["Updated Just Now", "-", "Open All in Tabs", "-", "Close Folder", "-", "Mark All as Read", "Refresh Now", "-", "Move to Space", "-", "Edit…", SidebarMenus.changeIconTitle, "-", "Delete Live Folder"])
             let page = try #require(shown.bookmarkIDs.first.flatMap(Library.shared.bookmark))
             let pageMenu = titles(SidebarMenus.bookmarkMenu(for: page, controller: controller))
             #expect(pageMenu.contains("Mark as Read"))
@@ -1465,6 +1455,16 @@ struct SidebarRowMenuTests {
             controller.sidebarUndo.undo()
             #expect(Library.shared.folder(folder.id)?.bookmarkIDs == shown.bookmarkIDs)
         }
+    }
+
+    /// A live folder in `space` with a page per title, each new to the folder, so each one is unread.
+    private func livePages(_ titles: [String], in space: UUID) throws -> (folder: BookmarkFolder, pages: [UUID]) {
+        let source = LiveSource.feed(URL(string: "https://example.com/menu/live/\(UUID().uuidString)")!)
+        let folder = try #require(Library.shared.addLiveFolder(named: "News", source: source, limit: 25, namedByFeed: false, in: space))
+        LiveFolders.shared.apply(.entries(titles.enumerated().map { i, title in
+            LiveFeed.Entry(key: "page-\(i)", url: URL(string: "https://example.com/menu/live/\(folder.id)/\(i)")!, title: title)
+        }, title: nil, feed: nil, validators: .init()), to: folder.id)
+        return (try #require(Library.shared.folder(folder.id)), try #require(Library.shared.folder(folder.id)).bookmarkIDs)
     }
 
     /// Picked live folder pages read, copy and favorite together, and never offer unpinning, filing or moving.
@@ -1529,6 +1529,18 @@ struct SidebarRowMenuTests {
             #expect(Library.shared.bookmark(pin.id) == nil)
             #expect(Library.shared.bookmark(pages[0]) != nil)
             #expect(Library.shared.folder(folder.id)?.bookmarkIDs == pages)
+        }
+    }
+
+    /// A live folder's page is its feed's, so removing it as a pin does nothing and it stays in the folder.
+    @Test func aPickedLiveFolderPageIsNotRemovedAsAPin() throws {
+        try inWindow(["A"]) { controller, _, space in
+            let (folder, pages) = try livePages(["One"], in: space)
+            let tabs = controller.tabManager.tabs(in: space).map(\.id)
+            controller.removePinnedWithUndo(pages)
+            #expect(Library.shared.bookmark(pages[0]) != nil)
+            #expect(Library.shared.folder(folder.id)?.bookmarkIDs.contains(pages[0]) == true)
+            #expect(controller.tabManager.tabs(in: space).map(\.id) == tabs)
         }
     }
 

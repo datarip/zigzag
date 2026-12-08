@@ -1295,7 +1295,8 @@ extension BrowserWindowController {
         }
     }
 
-    /// Takes pinned pages out of the sidebar, open ones closing first. ⌘Z (or Undo on the toast) puts them back.
+    /// Takes pinned pages out of the sidebar and returns each to the tabs, in order, as one change. ⌘Z (or Undo on
+    /// the toast) puts them back where they were.
     func removePinnedWithUndo(_ pins: [UUID]) {
         // A live folder's page belongs to its feed: it never comes out of the sidebar as a pin.
         let cards = pinnedCards(pins).map { BrowserWindowController.RemovalCard(id: $0, isFavorite: false) }

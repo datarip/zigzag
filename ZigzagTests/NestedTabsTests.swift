@@ -541,6 +541,56 @@ struct NestedTabsTests {
         }
     }
 
+    /// A plain drag of a parent shows the badge "1" without a ⌘-click; its run travels with it.
+    @MainActor
+    @Test func theDragBadgeCountsAPlainlyDraggedParentAsOneRow() throws {
+        try withPickedSubsetWindow { controller, _, _, _, _, _, _ in
+            let list = controller.sidebar.list
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("tab:J"))
+            #expect(list.debugDragBadgeTotal() == 1,
+                    "a plain parent is one row, actual \(list.debugDragBadgeTotal() ?? -1)")
+        }
+    }
+
+    /// A folded parent is one row: the badge counts it as 1, even though its hidden run travels with it.
+    @MainActor
+    @Test func theDragBadgeCountsAFoldedParentAsOneRow() throws {
+        try withPickedSubsetWindow { controller, parent, _, _, _, _, _ in
+            let manager = controller.tabManager, list = controller.sidebar.list
+            manager.setNestedTabsCollapsed(parent, true)
+            list.reload(animated: false)
+            list.layoutSubtreeIfNeeded()
+            commandClick(parent, in: list)
+            #expect(list.marked == [.tab(parent.id)], "the folded row is the only visible pick")
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("tab:J"))
+            #expect(list.debugDragBadgeTotal() == 1,
+                    "the folded run is one picked row, actual \(list.debugDragBadgeTotal() ?? -1)")
+        }
+    }
+
+    /// An open parent picked with ⌘ marks its visible run, so the badge counts every marked row.
+    @MainActor
+    @Test func theDragBadgeCountsAnOpenParentsMarkedRun() throws {
+        try withPickedSubsetWindow { controller, parent, child, grandchild, _, _, _ in
+            let list = controller.sidebar.list
+            commandClick(parent, in: list)
+            #expect(list.marked == [.tab(parent.id), .tab(child.id), .tab(grandchild.id)],
+                    "the open run is marked, actual \(list.marked)")
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("tab:J"))
+            #expect(list.debugDragBadgeTotal() == 3,
+                    "the open run counts three picked rows, actual \(list.debugDragBadgeTotal() ?? -1)")
+        }
+    }
+
     /// One undo puts the whole source tree back, parents and order.
     @MainActor
     @Test func undoAfterASubsetCrossesSpacesRestoresTheSourceTree() throws {
@@ -975,6 +1025,72 @@ struct NestedTabRowsTests {
             #expect(deeper.minX == SidebarListView.indent(depth: 2))
             #expect(deeper.midY > nested.maxY && deeper.midY <= second.row.minY)
             #expect(tabs[3].parentID == tabs[2].id)
+        }
+    }
+
+    /// A tab under another closes in one step: its row goes, its child moves up a level, and the tab below takes the
+    /// selection.
+    @Test func aNestedTabClosesInOneStep() throws {
+        try inWindow(4) { controller, tabs in
+            let manager = controller.tabManager
+            manager.nest(tabs[1], deeper: true)
+            manager.nest(tabs[2], deeper: true)
+            manager.nest(tabs[2], deeper: true)
+            #expect(tabs[1].parentID == tabs[0].id)
+            #expect(tabs[2].parentID == tabs[1].id)
+            _ = tabs[1].ensureWebView()
+            manager.select(tabs[1])
+            controller.closeWithUndo(tabs[1])
+            #expect(tabs[1].isClosed)
+            #expect(!manager.tabs(in: manager.currentSpaceID).contains { $0 === tabs[1] })
+            #expect(manager.closedTabRecords.count == 1)
+            #expect(tabs[2].parentID == tabs[0].id)
+            #expect(manager.selectedTab === tabs[2])
+        }
+    }
+
+    /// Its page is let go in that one close.
+    @Test func aNestedTabUnloadsOnTheFirstClose() throws {
+        try inWindow(3) { controller, tabs in
+            let manager = controller.tabManager
+            manager.nest(tabs[1], deeper: true)
+            _ = tabs[1].ensureWebView()
+            manager.select(tabs[1])
+            controller.closeWithUndo(tabs[1])
+            #expect(tabs[1].isClosed)
+            #expect(!tabs[1].isLoaded)
+            #expect(!manager.tabs(in: manager.currentSpaceID).contains { $0 === tabs[1] })
+            #expect(manager.closedTabRecords.count == 1)
+        }
+    }
+
+    /// The row's × closes a nested tab in one step, as ⌘W does.
+    @Test func theRowsCrossButtonClosesANestedTabInOneStep() throws {
+        try inWindow(3) { controller, tabs in
+            let manager = controller.tabManager
+            manager.nest(tabs[1], deeper: true)
+            _ = tabs[1].ensureWebView()
+            manager.select(tabs[1])
+            try pressClose(tabs[1], in: controller)
+            #expect(tabs[1].isClosed)
+            #expect(!manager.tabs(in: manager.currentSpaceID).contains { $0 === tabs[1] })
+            #expect(manager.closedTabRecords.count == 1)
+            #expect(manager.selectedTab === tabs[2])
+        }
+    }
+
+    /// ⌘Z puts a closed nested tab back under its parent.
+    @Test func undoRestoresANestedTabUnderItsParent() throws {
+        try inWindow(3) { controller, tabs in
+            let manager = controller.tabManager
+            manager.nest(tabs[1], deeper: true)
+            _ = tabs[1].ensureWebView()
+            manager.select(tabs[1])
+            controller.closeWithUndo(tabs[1])
+            controller.sidebarUndo.undo()
+            let back = try #require(manager.tabs(in: manager.currentSpaceID).first { $0.displayTitle == "T1" && $0 !== tabs[1] })
+            #expect(back.parentID == tabs[0].id)
+            #expect(manager.selectedTab === back)
         }
     }
 }

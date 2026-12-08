@@ -176,4 +176,78 @@ struct FolderRankTests {
             #expect(rows(space)[fewer + 2] == "C")
         }
     }
+
+    /// Gives a folder the stored place a drop would have left it.
+    private func setRank(_ rank: Double, of folder: UUID, in space: UUID) {
+        var contents = Library.shared.contents
+        guard let s = contents.spaces.firstIndex(where: { $0.id == space }),
+              let f = contents.spaces[s].folders?.firstIndex(where: { $0.id == folder }) else { return }
+        contents.spaces[s].folders?[f].rank = rank
+        Library.shared.replaceContents(contents)
+    }
+
+    /// A tile moved across a folder takes its place on the page line; the folder's row stays with its own page
+    /// instead of at the place it had before the move.
+    @Test func movingATileAcrossAFolderKeepsTheFolderOnItsOwnRow() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.addSpace(name: "Tiles across \(UUID().uuidString)").id
+        var ids: [String: UUID] = [:]
+        for title in ["A", "B", "C", "D"] {
+            ids[title] = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/across/\(title)")!,
+                                                                title: title, to: space)).id
+        }
+        let folder = try #require(Library.shared.addFolder(named: "F", with: [ids["C"]!], in: space))
+        // F sits between B and C, just before its own page, as a drop puts it.
+        setRank(1.5, of: folder.id, in: space)
+        #expect(rows(space) == ["A", "B", "[F]", "C", "D"], "\(rows(space))")
+        // The tiles are A, B and D. D moves to the front, crossing F's page C.
+        #expect(Library.shared.movePinnedTiles([ids["D"]!], toSlot: 0, in: space))
+        #expect(Library.shared.bookmarks(in: space).map(\.id) == [ids["D"]!, ids["A"]!, ids["B"]!, ids["C"]!])
+        #expect(Library.shared.pinnedTiles(in: space).map(\.0.id) == [ids["D"]!, ids["A"]!, ids["B"]!],
+                "the tiles follow the line")
+        #expect(rows(space) == ["D", "A", "B", "[F]", "C"], "\(rows(space))")
+    }
+
+    /// A page dropped into a folder at a chosen gap stays at that gap, and the folder's other pages keep their
+    /// order around it.
+    @Test func aPageDroppedIntoAFolderStaysAtTheChosenGap() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.addSpace(name: "Page into folder \(UUID().uuidString)").id
+        var ids: [String: UUID] = [:]
+        for title in ["A", "B", "C", "D", "E"] {
+            ids[title] = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/into/\(title)")!,
+                                                                title: title, to: space)).id
+        }
+        let folder = try #require(Library.shared.addFolder(named: "F", with: [ids["C"]!, ids["D"]!], in: space))
+        // F sits between B and C, just before its own first page.
+        setRank(1.5, of: folder.id, in: space)
+        #expect(rows(space) == ["A", "B", "[F]", "C", "D", "E"], "\(rows(space))")
+        // E goes into F between C and D: after E leaves the line, D is at index 3.
+        let drop = SidebarDrop(section: .bookmarks, index: 3, folder: folder.id,
+                               place: .gap(above: .bookmark(ids["C"]!), below: .bookmark(ids["D"]!), depth: 1))
+        #expect(Library.shared.movePinned(.bookmark(ids["E"]!), to: drop, in: space))
+        #expect(Library.shared.bookmarks(in: space).map(\.id) == [ids["A"]!, ids["B"]!, ids["C"]!, ids["E"]!, ids["D"]!])
+        #expect(Library.shared.folder(folder.id)?.bookmarkIDs == [ids["C"]!, ids["E"]!, ids["D"]!],
+                "the folder's pages keep their order around the page put in")
+        #expect(rows(space) == ["A", "B", "[F]", "C", "E", "D"], "\(rows(space))")
+    }
+
+    /// A folder dropped inside itself or inside one of its own folders moves nothing and says so.
+    @Test func droppingAFolderInsideItselfMovesNothing() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.addSpace(name: "Blocked \(UUID().uuidString)").id
+        let a = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/blocked/a")!,
+                                                        title: "A", to: space))
+        let work = try #require(Library.shared.addFolder(named: "Work", with: [a.id], in: space))
+        let docs = try #require(Library.shared.addFolder(named: "Docs", with: [], in: space, parent: work.id))
+        let start = Library.shared.snapshot
+        let intoItself = SidebarDrop(section: .bookmarks, index: 1, folder: work.id, place: .onto(.folder(work.id)))
+        #expect(!Library.shared.movePinned(.folder(work.id), to: intoItself, in: space))
+        let intoDocs = SidebarDrop(section: .bookmarks, index: 1, folder: docs.id, place: .onto(.folder(docs.id)))
+        #expect(!Library.shared.movePinned(.folder(work.id), to: intoDocs, in: space))
+        #expect(Library.shared.snapshot == start, "a blocked move changes nothing")
+    }
 }

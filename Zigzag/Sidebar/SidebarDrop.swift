@@ -310,12 +310,12 @@ nonisolated struct DragSnapshot {
         }
 
         // 5. The gap below the last row inside an open folder lets the pointer's sideways movement pick the level:
-        // left of half a step the row lands after the folder at the folder's level, past it inside as its last child.
+        // short of a step it lands after the folder at the folder's level, a step in goes inside as its last child.
         // Every other gap takes the rows' level, including the gap just under a folder's row, which goes inside as its
         // first child.
         if grabbedAt != nil || pointerLevel,
            let landing = boundaryLanding(hit: hit, band: band, hitIndex: hitIndex,
-                                         rawAbove: rawAbove, rawBelow: rawBelow,
+                                         rawAbove: rawAbove,
                                          above: shownAbove, below: shownBelow,
                                          pointerX: pointer.x, grabbedAt: grabbedAt ?? 0,
                                          grabDepth: grabDepth, pointerLevel: pointerLevel, index: index) {
@@ -341,14 +341,13 @@ nonisolated struct DragSnapshot {
     }
 
     /// The level a sideways movement can choose at a gap. One gap offers it: just below the last row inside an open
-    /// folder, where the row below is outside it or nil. Short of half a step the row lands after the folder at the
-    /// folder's own level, past it inside as the folder's last child.
+    /// folder, where the row below is outside it or nil. Short of a step the row lands after the folder at the
+    /// folder's own level, a step in goes inside as the folder's last child.
     ///
     /// A folder row's own bottom band is the same gap, over its whole block. A row with no children below it is the
     /// other side of the same rule: after it, or as its only child. Nil at every other gap, including the gap just
     /// under a folder's row, and with no pick-up point, where the rows alone set the level.
     private func boundaryLanding(hit: DropRow?, band: RowBand?, hitIndex: Int?, rawAbove: DropRow?,
-                                 rawBelow: DropRow?,
                                  above shownAbove: DropRow?, below shownBelow: DropRow?,
                                  pointerX: CGFloat, grabbedAt: CGFloat, grabDepth: Int,
                                  pointerLevel: Bool, index: Int) -> BoundaryLanding? {
@@ -734,9 +733,9 @@ nonisolated struct TabDropSnapshot {
     }
 
     /// The tab a gap goes under, as beta 6 worked it out: the carried row's start, how far the pointer moved across
-    /// since it was picked up, against each level's own step. Set in past half a step under the row above makes that
-    /// row the parent; otherwise the walk climbs to the nearest ancestor the carried row is set in under. A group's
-    /// tabs are set in one more step. Nil: the top level.
+    /// since it was picked up, against each level's own step. A full step in under the row above makes that row the
+    /// parent; otherwise the walk climbs to the nearest ancestor the carried row is set in under. A group's tabs are
+    /// set in one more step. Nil: the top level.
     ///
     /// The pinned rows keep the row rule. Tab rows do not: beta 6's sideways movement sets the level at every gap, and
     /// this is the one place the line and the drop read it.
@@ -754,8 +753,8 @@ nonisolated struct TabDropSnapshot {
         let nestsHere = !isSplitRow(above) && !carried.contains(where: { isSplitRow($0) })
         let setIn: (Int) -> Bool
         if let grabbedAt {
-            // The carried row's start, moved across since it was picked up, against the level's own step: past half a
-            // step short of it is set in.
+            // The carried row's start, moved across since it was picked up, against the level's own step: a whole step
+            // past the level's indent is set in.
             let x = SidebarListView.nestX(pointer: pointerX, grabbedAt: grabbedAt, depth: grabDepth)
             setIn = { level in SidebarListView.setsIn(x, depth: level + inGroup) }
         } else {
@@ -873,10 +872,6 @@ nonisolated struct TabDropSnapshot {
 
     /// How far a tab is nested, for the line's step under it.
     func level(of tab: UUID) -> Int? { levels[tab] }
-
-    /// The tab a released drop goes under, and the group it joins: the drop's own answers, worked out where the line
-    /// was. The landing reads these, so it cannot read a pointer the line never showed.
-    func landing(for drop: SidebarDrop) -> (parent: UUID?, group: UUID?) { (drop.folder, drop.group) }
 
     // MARK: The rows and the tabs
 

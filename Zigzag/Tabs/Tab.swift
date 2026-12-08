@@ -848,10 +848,11 @@ final class Tab: NSObject {
     /// Releases the web view but keeps everything needed to bring it back. Not while something you typed is in it.
     /// `because`: why, for Help › Report a Problem. `chosen`: you asked (Suspend Page): a page still loading sleeps
     /// too, and `refused` hears what kept it awake.
-    func suspend(because reason: String? = nil, chosen: Bool = false, refused: ((StaysAwake) -> Void)? = nil) {
+    func suspend(because reason: String? = nil, chosen: Bool = false,
+                 refused: ((StaysAwake) -> Void)? = nil) {
         guard let webView else { return }
         if chosen, let why = staysAwake { refused?(why); return }
-        guard !isPlayingAudio, !isInMiniPlayer else { return }
+        guard !isPlayingAudio && !isInMiniPlayer else { return }
         sleepTicket += 1
         let ticket = sleepTicket
         readPageState(includingSession: true) { [weak self] state in

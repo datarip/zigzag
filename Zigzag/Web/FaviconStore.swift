@@ -269,9 +269,33 @@ final class FaviconStore {
     private var unread: Set<String> = []
     nonisolated static let unreadWait: TimeInterval = 15
 
+    #if DEBUG
+    /// For a test: how many times each site's icon was asked for. A tile reloading for an unrelated reason must
+    /// not ask again.
+    private var debugPrefetchCalls: [String: Int] = [:]
+
+    func debugPrefetchCount(for url: URL) -> Int { key(for: url).map { debugPrefetchCalls[$0] ?? 0 } ?? 0 }
+
+    /// For a test: whether the site's icon is still on its way.
+    func debugIsFetching(_ url: URL) -> Bool { key(for: url).map { inFlight.contains($0) } ?? false }
+    #endif
+
+    /// Whether asking for this page's icon would start a fetch: nothing is kept, nothing is on its way, and the
+    /// site hasn't just said it has none.
+    func mayPrefetch(_ url: URL) -> Bool {
+        guard let key = key(for: url), memory[key] == nil, !inFlight.contains(key),
+              !FileManager.default.fileExists(atPath: file(for: key).path),
+              !FileManager.default.fileExists(atPath: standInFile(for: key).path) else { return false }
+        if let failure = failures[key], failure.next > Date() { return false }
+        return true
+    }
+
     /// Loads an icon for a URL we have never visited (bookmarks, imports, history): the site's usual addresses
     /// first, then the icons its page lists, then the ones its front page lists. One fetch per site at a time.
     func prefetch(for url: URL) {
+        #if DEBUG
+        debugPrefetchCalls[key(for: url) ?? url.absoluteString, default: 0] += 1
+        #endif
         guard let key = key(for: url), memory[key] == nil, !inFlight.contains(key) else { return }
         if let failure = failures[key], failure.next > Date() { return }
         // Known missing from an earlier look: no disk on every sidebar refresh.

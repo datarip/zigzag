@@ -110,6 +110,14 @@ extension BrowserWindowController {
         return false
     }
 
+    /// Whether every window's tabs are still as a cross-window change left them; if not, says why ⌘Z did nothing.
+    /// The library is shared, so it is checked once beside this; the tabs belong to each window and are checked here.
+    func tabsUnchanged(in arrangements: [(controller: BrowserWindowController, arrangement: TabManager.Arrangement)]) -> Bool {
+        guard arrangements.contains(where: { !$0.controller.tabManager.isUnchanged(since: $0.arrangement) }) else { return true }
+        Toast.show(String(localized: "Can’t undo: tabs have changed since then", comment: "Toast when ⌘Z can't take back a change because the tabs changed since."), symbol: "arrow.uturn.backward", duration: 2.5, in: self)
+        return false
+    }
+
     /// Whether a delete's own page closes have settled without one of them coming back open. Closing the last
     /// page reselects a tab and can move a split's other half into its place after the delete was written down;
     /// the delete made those itself, so they don't refuse its undo. A page it closed that is open again does.
@@ -300,9 +308,11 @@ extension BrowserWindowController {
         pageChange(String(localized: "Add to Favorites", comment: "Undo action name, shown in the Edit menu as Undo Add to Favorites.")) { [tabManager] in tabManager.joinFavorite(tab, onto: favoriteID, onRight: onRight) }
     }
 
-    /// A favorite back to a regular tab in a space's list (nil: the space you're in).
-    func unfavoriteWithUndo(_ id: UUID, to index: Int, in spaceID: UUID? = nil) {
-        pageChange(String(localized: "Move to Tabs", comment: "Undo action name, shown in the Edit menu as Undo Move to Tabs.")) { [tabManager] in tabManager.unbookmark(id, toIndex: index, in: spaceID) }
+    /// A favorite back to a regular tab in a space's list (nil: the space you're in). `under` and `group` are the
+    /// place the drop showed, so a card let go on a tab's right line nests where the line was.
+    func unfavoriteWithUndo(_ id: UUID, to index: Int, in spaceID: UUID? = nil, under parent: UUID? = nil,
+                            group: UUID? = nil) {
+        pageChange(String(localized: "Move to Tabs", comment: "Undo action name, shown in the Edit menu as Undo Move to Tabs.")) { [tabManager] in tabManager.unbookmark(id, toIndex: index, in: spaceID, under: parent, group: group) }
     }
 
     /// Remove from Favorites: each page goes back to its old pinned place, or to the first regular tab. One undo,

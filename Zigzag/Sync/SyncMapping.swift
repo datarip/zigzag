@@ -257,9 +257,12 @@ enum SyncMapping {
             let favorites = contents.favorites.filter { directory.profileID(ofFavorite: $0.id) == profile.id }
             let keys = SyncOrder.keys(for: favorites.map(\.id), existing: existing(favorites.map(\.id), SyncName.favorite))
             for favorite in favorites {
+                let origin = favorite.pinnedOrigin.map {
+                    PinnedOrigin(spaceID: aliases.server($0.spaceID), folderID: $0.folderID.map(aliases.server), index: $0.index)
+                }
                 put(SyncName.favorite(aliases.server(favorite.id)),
                     .favorite(SyncFavorite(url: favorite.url, title: favorite.title, icon: sentIcon(favorite.icon), profile: aliases.server(profile.id),
-                                           position: keys[favorite.id] ?? "")))
+                                           position: keys[favorite.id] ?? "", pinnedOrigin: origin)))
             }
         }
 
@@ -552,7 +555,17 @@ enum SyncMapping {
         let oldFavorites = Dictionary(old.favorites.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var newFavorites: [Bookmark] = []
         for (id, record) in favorites {
-            newFavorites.append(Bookmark(id: id, url: record.url, title: record.title, icon: keptIcon(record.icon, local: oldFavorites[id]?.icon)))
+            var favorite = Bookmark(id: id, url: record.url, title: record.title, icon: keptIcon(record.icon, local: oldFavorites[id]?.icon))
+            // The place is this Mac's own space and folder, when both are here: a record from another Mac names
+            // them by its own IDs.
+            if let origin = record.pinnedOrigin {
+                let space = aliases.local(origin.spaceID)
+                if syncedSpaceIDs.contains(space) {
+                    let folder = origin.folderID.map(aliases.local).flatMap { folderSpace[$0] == space ? $0 : nil }
+                    favorite.pinnedOrigin = PinnedOrigin(spaceID: space, folderID: folder, index: origin.index)
+                }
+            }
+            newFavorites.append(favorite)
             directory.assign(favorite: id, to: profileHere(record.profile))
         }
         let keptFavorites = old.favorites.filter { favorite in

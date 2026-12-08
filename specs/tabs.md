@@ -25,6 +25,27 @@
   Test: ShutFolderClosedPinTests.aClosedPageStaysUnderItsShutFolderUntilYouLeaveTheSpace
   Test: EverydayFlowsTests.aClosedPinnedTabStaysWhereItShows
   Test: EverydayFlowsTests.aClosedFavoriteStaysInFavorites
+- ⌘W, the row's ×, or Close Tab on a tab in a group or under another tab → it closes in one step, as any tab does, and the normal close selection picks the next tab. ⌘Z brings it back in its group or under its parent.
+  Test: TabCloseSelectionTests.aGroupedTabClosesInOneStep
+  Test: TabCloseSelectionTests.aGroupedTabUnloadsOnTheFirstClose
+  Test: TabCloseSelectionTests.theRowsCrossButtonClosesAGroupedTabInOneStep
+  Test: TabCloseSelectionTests.closeTabOnAGroupedTabClosesInOneStep
+  Test: TabCloseSelectionTests.aGroupedTabWithNowhereToGoStillCloses
+  Test: TabCloseSelectionTests.undoRestoresAGroupedTabInItsGroup
+  Test: NestedTabRowsTests.aNestedTabClosesInOneStep
+  Test: NestedTabRowsTests.aNestedTabUnloadsOnTheFirstClose
+  Test: NestedTabRowsTests.theRowsCrossButtonClosesANestedTabInOneStep
+  Test: NestedTabRowsTests.undoRestoresANestedTabUnderItsParent
+- A grouped or nested tab that is also half a split hands the selection to its other half, as it did before.
+  Test: TabCloseSelectionTests.aSplitHalfStillHandsTheSelectionToItsOtherHalf
+- A tab kept awake by sound or text you typed still closes in one step.
+  Test: UnloadedTabTests.aGroupedTabKeptAwakeBySoundStillClosesInOneStep
+- A free tab, a pinned page and a favorite also close in one step. Closing several at once removes them all, as one undo.
+  Test: TabCloseSelectionTests.aFreeTabStillClosesOnceWithUndo
+  Test: TabCloseSelectionTests.aPinnedPageStillClosesOnce
+  Test: TabCloseSelectionTests.aFavoriteStillClosesOnce
+  Test: TabCloseSelectionTests.closingManyGroupedTabsStillRemovesThemTogether
+  Test: TabCloseSelectionTests.aClosedTabIsGoneAfterOneMove
 - ⌘W on the last tab of a space → the space's most recent page, else the space shows empty.
   Test: TabCloseSelectionTests.closingTheLastTabGoesToTheSpacesRecentPageElseEmpty
   Test: EverydayFlowsTests.closingTheLastTabOfASpace
@@ -190,9 +211,9 @@
   Test: NestedTabRowsTests.draggedRightTheLineSetsInRightUnderTheRowAbove
 - Drag a tab below a row → the line and the drop take the row's level. Moving the pointer right does not change the level, except at the two boundary gaps below; never deeper than two levels, and never under or as a split.
   Test: TabDropTests.theRowSetsTheLevelAtEveryOrdinaryGap
-- Just below the last row inside an open folder → moving the pointer a full step right from where the tab was picked up sets the line one level in, so the tab becomes the folder's last child. Short of that step it lands after the folder.
+- Just below the last row inside an open folder → moving the pointer a full step right from where the row was picked up sets the line one level in, so the tab becomes the folder's last child. Short of that step it lands after the folder.
   Test: TabDropTests.theLastChildOfAnOpenFolderPicksInsideOrAfterIt
-- Just below a row with no children → moving the pointer a full step right from where the tab was picked up sets the line one level in, so the tab becomes that row's first child. Short of that step it lands after the row.
+- Just below a row with no children → moving the pointer a full step right from where the row was picked up sets the line one level in, so the tab becomes that row's first child. Short of that step it lands after the row.
   Test: TabDropTests.aRowWithNoChildrenPicksAFirstChildOrSibling
 - While a row, a card or a picked set is carried, the carried copy's top sits at the pointer and its left edge sits a fixed distance to the right, so the insertion line's indent shows at every level and the card stays on screen. The copy may cover the rest of the line. The offset is set when the copy is picked up and does not change, so the copy moves at the pointer's step. The line's place, level and target do not change.
   Test: SidebarCardDragTests.theCardTopSitsAtTheCursor
@@ -602,8 +623,9 @@
   Test: EverydayFlowsTests.aPressOnEmptySidebarSpaceLetsGoOfPickedRows
 - Esc while the picked rows hold the keys → they let go.
   Test: SidebarDeleteKeyTests.escLetsGoOfPickedRows
-- A plain click on a row with rows picked → they let go, and that row's page is selected and shown.
-  Test: EverydayFlowsTests.aPlainClickOnARowGoesToJustThatOne
+- A plain click on a row outside the pick → the rest let go, and that row's page is selected and shown. A plain click on a row in the pick → it opens and the pick stays, so a picked page can be shown before the set moves.
+  Test: EverydayFlowsTests.aPlainClickOnARowOutsideThePickGoesToJustThatOne
+  Test: EverydayFlowsTests.aPlainClickOnAPickedRowKeepsThePick
 - Switching spaces → the picked rows let go.
   Test: EverydayFlowsTests.switchingSpacesLetsGoOfPickedRows
 ## Between windows
