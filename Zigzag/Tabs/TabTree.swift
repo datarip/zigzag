@@ -62,6 +62,20 @@ nonisolated enum TabTree {
         return nodes[(index + 1)..<subtreeEnd(at: index, in: nodes)].map(\.id)
     }
 
+    /// The nearest tab above `id` whose id is in `moving`: where a moved tab hangs when its own parent stays behind.
+    /// nil when no tab above it moves, so the drop decides its level.
+    static func nearestMovingAncestor(of id: UUID, in moving: Set<UUID>, nodes: [Node]) -> UUID? {
+        let parents = Dictionary(nodes.compactMap { node in node.parent.map { (node.id, $0) } },
+                                 uniquingKeysWith: { first, _ in first })
+        var above = parents[id]
+        var seen: Set<UUID> = []
+        while let parent = above, seen.insert(parent).inserted {
+            if moving.contains(parent) { return parent }
+            above = parents[parent]
+        }
+        return nil
+    }
+
     /// What closing a tab closes: folded, the tab and every tab under it, in list order; open, the tab alone.
     static func closing(_ id: UUID, folded: Bool, in nodes: [Node]) -> [UUID] {
         guard nodes.contains(where: { $0.id == id }) else { return [] }

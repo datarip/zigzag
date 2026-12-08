@@ -669,7 +669,7 @@ struct SidebarIconsTests {
         let list = controller.sidebar.list
         let tile = try #require(list.row(forFolder: folder.id) as? FolderRowView)
         try await carry(from: try grab(try #require(list.row(for: tabs[0])), in: controller), to: middle(tile), in: controller) {
-            #expect(tile.isDropTarget, "the folder lights")
+            #expect(await until { tile.isDropTarget }, "the folder lights once the pointer rests")
             #expect(!controller.folderPeek.isOpen, "no panel while carried")
         }
         let inside = { Library.shared.folder(folder.id)?.bookmarkIDs.compactMap { Library.shared.bookmark($0)?.title } ?? [] }

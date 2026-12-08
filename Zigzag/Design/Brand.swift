@@ -283,6 +283,11 @@ enum Brand {
                 ancestor = shown.superview
             }
             if let owner = window.windowController as? SpaceTinted { return of(owner.tintSpace) }
+            // The window's own controller says which space it is, whether or not it is registered with the window
+            // manager yet (a window made for a test, or one still opening).
+            if let controller = window.windowController as? BrowserWindowController {
+                return of(controller.tabManager.currentSpace)
+            }
             guard let controller = WindowManager.shared.controller(for: window) else { return brand }
             return of(controller.tabManager.currentSpace)
         }

@@ -32,11 +32,16 @@ final class CarriedCopy {
     /// Enough to keep the card clear of the line's start and the left edge at every level.
     static let rightLeadDistance: CGFloat = 60
     #if DEBUG
+    /// What the deck's count says, read by a test against what moved.
+    private let stack: Stack?
+    var stackTotal: Int? { stack?.total }
     /// How far the card leads the pointer, read by a test against its own place.
     var debugLead: CGFloat { lead }
     #endif
     /// Room around the card in its panel: enough for the shadow and for the card's right lead.
     private static let margin: CGFloat = 40
+    private var stackBacks: [NSView] = []
+    private var stackBadge: NSTextField?
 
     /// A copy of `view`, held where the pointer pressed it (a point on screen). `ground`: drawn under the picture, for
     /// rows that are see-through on the sidebar. `alternate`: the second shape, the pointer holding it at `grab`.
@@ -63,6 +68,9 @@ final class CarriedCopy {
          alternate: (view: NSView, size: NSSize, grab: NSPoint, radius: CGFloat)? = nil) {
         self.size = size
         self.grab = grab
+        #if DEBUG
+        self.stack = stack
+        #endif
         self.alternate = alternate?.view
         alternateSize = alternate?.size ?? size
         alternateGrab = alternate?.grab ?? grab
@@ -105,7 +113,7 @@ final class CarriedCopy {
         card.frame = frame(alternate: false)
         picture.frame = card.bounds
         alternate?.view.frame = card.bounds
-        if let stack, stack.total > 1 { showStack(stack, in: content, fill: fill) }
+        if let stack, stack.total >= 1 { showStack(stack, in: content, fill: fill) }
         updateShadow()
         follow(screenPoint)
     }
@@ -113,16 +121,17 @@ final class CarriedCopy {
     /// Draws the rest of a picked set behind the top card: up to two more cards, and a small count. Over five rows
     /// the count says how many folders and tabs are in the set.
     private func showStack(_ stack: Stack, in content: NSView, fill: CGColor?) {
-        for step in (1...min(2, stack.total - 1)).reversed() {
-            let back = NSView(frame: card.frame.insetBy(dx: CGFloat(step) * 3, dy: 0)
-                .offsetBy(dx: -CGFloat(step) * 4, dy: CGFloat(step) * 4))
-            back.wantsLayer = true
-            back.layer?.cornerRadius = radius
-            back.layer?.cornerCurve = .continuous
-            back.layer?.backgroundColor = fill?.copy(alpha: 0.65) ?? NSColor.windowBackgroundColor.withAlphaComponent(0.65).cgColor
-            back.layer?.borderWidth = 1
-            back.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
-            content.addSubview(back, positioned: .below, relativeTo: card)
+        if stack.total > 1 {
+            for step in (1...min(2, stack.total - 1)).reversed() {
+                let back = NSView()
+                back.wantsLayer = true
+                back.layer?.cornerCurve = .continuous
+                back.layer?.backgroundColor = fill?.copy(alpha: 0.65) ?? NSColor.windowBackgroundColor.withAlphaComponent(0.65).cgColor
+                back.layer?.borderWidth = 1
+                back.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+                content.addSubview(back, positioned: .below, relativeTo: card)
+                stackBacks.append(back)
+            }
         }
         let text: String
         if stack.total > 5 {
@@ -141,9 +150,22 @@ final class CarriedCopy {
         badge.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
         badge.layer?.cornerRadius = 7
         badge.sizeToFit()
-        let width = max(20, badge.frame.width + 12)
-        badge.frame = NSRect(x: card.frame.maxX - width - 6, y: card.frame.minY + 5, width: width, height: 16)
         content.addSubview(badge, positioned: .above, relativeTo: card)
+        stackBadge = badge
+        layoutStack(card.frame)
+    }
+
+    /// Puts the deck and the count around the top card's current shape, so they follow a row-shaped set too.
+    private func layoutStack(_ frame: NSRect) {
+        for (i, back) in stackBacks.enumerated() {
+            let step = stackBacks.count - i
+            back.frame = frame.insetBy(dx: CGFloat(step) * 3, dy: 0)
+                .offsetBy(dx: -CGFloat(step) * 4, dy: CGFloat(step) * 4)
+            back.layer?.cornerRadius = showsAlternate ? alternateRadius : radius
+        }
+        guard let badge = stackBadge else { return }
+        let width = max(20, badge.frame.width + 12)
+        badge.frame = NSRect(x: frame.maxX - width - 6, y: frame.minY + 5, width: width, height: 16)
     }
 
     /// A newer picture of the same thing, clipped to the copy's corners (a page's, taken once the drag began).
@@ -267,6 +289,7 @@ final class CarriedCopy {
         didSet {
             guard showsAlternate != oldValue, let alternate else { return }
             let target = frame(alternate: showsAlternate)
+            layoutStack(target)
             Tokens.Motion.animate(Tokens.Motion.change, moves: true) {
                 self.card.animator().frame = target
                 alternate.animator().alphaValue = self.showsAlternate ? 1 : 0

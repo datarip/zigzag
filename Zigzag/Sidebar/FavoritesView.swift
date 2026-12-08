@@ -18,7 +18,44 @@ final class FavoritesView: NSView {
     }
     /// The leading page of each tile, in order.
     var tileIDs: [UUID] { tiles.compactMap { $0.bookmark?.id } }
+    /// The picked cards, by their lead page, in grid order. The window owns the pick; the grid draws it and carries it.
+    private(set) var markedIDs: [UUID] = []
+    /// A click on a tile, before it opens: true when it picked the card instead (⌘-click or ⇧-click).
+    var onPick: ((UUID, NSEvent) -> Bool)?
+    /// A plain click or a drag of an unpicked card lets the picks go.
+    var onClearPicks: (() -> Void)?
+    /// The cards a drag is carrying, in grid order: the picked set, or the one card.
+    var draggingIDs: [UUID] = []
+    /// Cards picked in the other grid and rows picked in the list, so a drag from this grid knows its whole set.
+    var additionalPickedCount: (() -> Int)?
+
+    /// What a carried card set shows: the stack, and how many cards it holds.
+    nonisolated static func carriedStack(count: Int) -> CarriedCopy.Stack? {
+        count > 1 ? CarriedCopy.Stack(total: count, folders: 0, tabs: count) : nil
+    }
+
+    /// Draws the window's pick. Cards that have left the grid are not shown.
+    func setMarked(_ ids: [UUID]) {
+        markedIDs = ids
+        for tile in tiles {
+            let marked = tile.bookmark.map { ids.contains($0.id) } ?? false
+            tile.isMarked = marked
+            // The same mark in a new space is a new accent: its ring is redrawn, not left in the last one's color.
+            if marked { tile.refreshLook() }
+        }
+    }
     #if DEBUG
+    /// For a script or a test: the slot a drop takes without a pointer.
+    func debugSetDrop(_ index: Int?) {
+        clearAim()
+        dropIndex = index
+    }
+
+    /// For a script or a test: what a point in the grid offers a one-card drag or a set.
+    func debugAim(at point: NSPoint, carrying: TabManager.SplitSide?, moving: FavoriteTile?, multiple: Bool) {
+        aim(at: point, carried: carrying, moving: moving, multiple: multiple)
+    }
+
     func debugTiles() -> [(String, NSRect)] {
         guard let window else { return [] }
         return tiles.map { tile in
@@ -85,11 +122,11 @@ final class FavoritesView: NSView {
 
     /// Carried over the grid at this point (in window coordinates). `carrying`: what's carried, as one side of a
     /// split (nil: it can't open beside a favorite).
-    func hoverDrop(at windowPoint: NSPoint, carrying: TabManager.SplitSide?) {
-        aim(at: convert(windowPoint, from: nil), carried: carrying, moving: nil)
+    func hoverDrop(at windowPoint: NSPoint, carrying: TabManager.SplitSide?, multiple: Bool = false) {
+        aim(at: convert(windowPoint, from: nil), carried: carrying, moving: nil, multiple: multiple)
         scrollNearEdge(at: windowPoint) { [weak self] in
             guard let self, self.isDropTarget else { return }
-            self.aim(at: self.convert(windowPoint, from: nil), carried: carrying, moving: nil)
+            self.aim(at: self.convert(windowPoint, from: nil), carried: carrying, moving: nil, multiple: multiple)
         }
     }
 
@@ -142,16 +179,21 @@ final class FavoritesView: NSView {
 
     /// Where something carried over the grid would go, from a point in this view: beside a favorite as a split, or
     /// between two. `moving`: a favorite of this grid being moved, which stays where it is meanwhile.
-    private func aim(at point: NSPoint, carried: TabManager.SplitSide?, moving: FavoriteTile?) {
+    private func aim(at point: NSPoint, carried: TabManager.SplitSide?, moving: FavoriteTile?, multiple: Bool) {
         guard !tiles.isEmpty else {
             guard region != .gap(0) else { return }
             region = .gap(0)
             dropIndex = 0
             return
         }
-        // Most of a tile, away from its edges, is for a split.
-        let middle = tiles.first { tile in
+        // Most of a tile, away from its edges, is for a split. A favorite has no row of its own among the pins, so
+        // dropping it on a single pinned tile pins it in that space first and then splits with the tile.
+        // A picked set never splits: its cards insert between tiles, so a tile's middle is the gap on its near side.
+        let middle = multiple ? nil : tiles.first { tile in
             guard tile !== moving, let carried, tile.frame.insetBy(dx: tile.frame.width * 0.2, dy: tile.frame.height * 0.2).contains(point) else { return false }
+            if kind == .pinned, carried.kind == .favorite {
+                return !carried.inSplit && tile.partners.isEmpty
+            }
             return TabManager.canSplit(carried, onto: TabManager.SplitSide(kind: kind, inSplit: !tile.partners.isEmpty))
         }
         let next: DropRegion
@@ -195,7 +237,7 @@ final class FavoritesView: NSView {
             : tiles.prefix { $0.frame.midY < point.y }.count
     }
 
-    private func clearAim() {
+    func clearAim() {
         region = nil
         dropIndex = nil
         showSplit(nil)
@@ -216,6 +258,7 @@ final class FavoritesView: NSView {
 
     /// The bar in the gap before tile `index` (after the last one for the end), the height of its row.
     private func placeBar(at index: Int) {
+        dropBar.color = Brand.Theme.for(self).accent
         // One column: a line across it between two tiles.
         if foldedSide != nil {
             let above = index > 0 ? tiles[index - 1].frame : nil, below = index < tiles.count ? tiles[index].frame : nil
@@ -250,12 +293,15 @@ final class FavoritesView: NSView {
     var onHeightChange: (() -> Void)?
     /// A tile is being carried: where the pointer is, in screen points. Returns true while it's over the tab list,
     /// where it would become a tab again.
+    var onDragBegin: ((Bookmark) -> Void)?
     var onDragMove: ((Bookmark, NSPoint) -> Bool)?
     /// Dropped somewhere outside the grid: whether that did something, and the row it became, to land on.
     var onDrop: ((Bookmark, NSPoint) -> (handled: Bool, landing: NSView?))?
     /// The drag is over, dropped or called off with Esc (true).
     var onDragEnd: ((Bool) -> Void)?
     var onReorder: ((Bookmark, Int) -> Void)?
+    /// Several picked cards moved to one slot, in grid order, as one change.
+    var onReorderSet: (([UUID], Int) -> Void)?
     /// A favorite dropped on another's middle: the two become one, side by side (`onRight`: the carried one right).
     var onJoin: ((Bookmark, UUID, Bool) -> Void)?
 
@@ -271,7 +317,18 @@ final class FavoritesView: NSView {
     }
     private var rowHeight: CGFloat { foldedSide ?? Self.tileHeight }
     private var rowGap: CGFloat { foldedSide == nil ? Tokens.Sidebar.favoriteGap : Tokens.Sidebar.rowGap }
-    private func columnCount(for width: CGFloat, count: Int) -> Int { foldedSide == nil ? Self.columns(for: width, count: count) : 1 }
+    /// A fixed column count for tests: when set, the grid lays out this many columns whatever its width.
+    var columnsOverride: Int? {
+        didSet {
+            guard columnsOverride != oldValue else { return }
+            relayout(gliding: false)
+        }
+    }
+
+    private func columnCount(for width: CGFloat, count: Int) -> Int {
+        if let columnsOverride { return columnsOverride }
+        return foldedSide == nil ? Self.columns(for: width, count: count) : 1
+    }
 
     /// How many favorites to a row, a setting: 0 for as many as fit (`Sidebar.favoriteMinWidth`), or 2, 3 or 4.
     static var perRow: Int {
@@ -376,6 +433,7 @@ final class FavoritesView: NSView {
                 // Each reads the tile's favorite when it happens, never the one it was made with.
                 tile.onClick = { [weak self, weak tile] event in
                     guard let self, let tile, let favorite = tile.bookmark else { return }
+                    if self.onPick?(favorite.id, event) == true { return }
                     self.onOpen?(tile.page(at: tile.convert(event.locationInWindow, from: nil)) ?? favorite)
                 }
                 tile.onRightClick = { [weak self, weak tile] _ in tile?.bookmark.flatMap { self?.onMenu?($0) } }
@@ -409,6 +467,10 @@ final class FavoritesView: NSView {
             tile.track(tabs[id], partners: tile.partners.map { tabs[$0.id] })
             tile.refreshIcon()
         }
+        // A reload keeps the pick: a card still in the grid keeps its mark, one that left lets go. The grid's own
+        // space color may have changed, so every tile redraws its ring and edge.
+        setMarked(markedIDs.filter { ids in tiles.contains { $0.bookmark?.id == ids } })
+        for tile in tiles { tile.refreshLook() }
     }
 
     /// The favorite you're on, as the window last said.
@@ -461,24 +523,45 @@ final class FavoritesView: NSView {
     /// copy turns into the row it would be there.
     private func drag(_ tile: FavoriteTile, favorite: Bookmark, event: NSEvent) {
         guard let window, let from = tiles.firstIndex(where: { $0 === tile }) else { return }
+        // Dragging a marked card carries every marked card in grid order; an unmarked one clears the picks and
+        // carries alone.
+        let picked = markedIDs.contains(favorite.id)
+        if !picked { onClearPicks?() }
+        let moving = picked ? markedIDs.filter { id in tiles.contains { $0.bookmark?.id == id } } : [favorite.id]
+        let total = moving.count + (additionalPickedCount?() ?? 0)
+        let multiple = total > 1
+        draggingIDs = moving
+        // Captured before the copy is carried: a trackpad swipe can switch the space before the first move.
+        onDragBegin?(favorite)
         let start = window.convertPoint(toScreen: event.locationInWindow)
         let row = TabRowView.carried(favorite, icon: tile.iconImage, partners: tile.partners, partnerIcons: tile.partnerIconImages)
         let rowSize = NSSize(width: bounds.width, height: Tokens.Sidebar.rowHeight)
         // As a row it's held just past its icon, as if it had been picked up there.
         let rowGrab = NSPoint(x: Tokens.Sidebar.rowInset + Tokens.Sidebar.favicon + Tokens.Space.x1, y: rowSize.height / 2)
+        let stack = Self.carriedStack(count: total)
         let copy = CarriedCopy(of: tile, picture: CarriedCopy.picture(of: tile), grabbedAt: start, ground: Tokens.Color.panelBackground,
-                               radius: Tokens.Sidebar.favoriteRadius, alternate: (row, rowSize, rowGrab, Tokens.Sidebar.rowRadius))
-        tile.alphaValue = CarriedCopy.faint
+                               radius: Tokens.Sidebar.favoriteRadius, stack: stack,
+                               alternate: (row, rowSize, rowGrab, Tokens.Sidebar.rowRadius))
+        // A set stays whole while it is carried: only one card picked up fades into its copy.
+        if !multiple { tile.alphaValue = CarriedCopy.faint }
         copy.lift()
+        if multiple { copy.showsAlternate = true }
         let carried = TabManager.SplitSide(kind: kind, inSplit: !tile.partners.isEmpty)
+        // A private window neither gives nor takes a card: its own drags aim nowhere.
+        let privateSource = (window.windowController as? BrowserWindowController)?.tabManager.isPrivate == true
         var last = start
         var inside = true
         CarriedCopy.carry(in: window, moved: { event in
-            // A wheel or trackpad step moves the grid under the pointer, not the pointer. The bar is put in its
-            // place again once the tiles have moved.
+            // A wheel or trackpad step moves what's under the pointer, not the pointer: the cards' own grid, or the
+            // tree the card is carried over. The bar or line is put in its place once that has moved.
             if event.type == .scrollWheel {
                 let delta = DragScroll.step(for: event)
-                if inside, delta != 0, let scroll = self.enclosingScrollView {
+                guard delta != 0 else { return }
+                if !inside, !privateSource, let (controller, list) = SidebarListView.list(at: last),
+                   !controller.tabManager.isPrivate, list.externalScroll(by: delta) != nil {
+                    return
+                }
+                if inside, let scroll = self.enclosingScrollView {
                     let clip = scroll.contentView
                     let top = scroll.contentInsets.top
                     let limit = max(-top, (scroll.documentView ?? self).bounds.height - clip.bounds.height)
@@ -487,7 +570,7 @@ final class FavoritesView: NSView {
                         clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
                         scroll.reflectScrolledClipView(clip)
                         self.aim(at: self.convert(window.convertPoint(fromScreen: last), from: nil),
-                                 carried: carried, moving: tile)
+                                 carried: carried, moving: tile, multiple: multiple)
                     }
                 }
                 return
@@ -496,27 +579,62 @@ final class FavoritesView: NSView {
             copy.follow(last)
             let local = self.convert(window.convertPoint(fromScreen: last), from: nil)
             inside = self.visibleRect.intersection(self.ownArea).insetBy(dx: 0, dy: -Tokens.Space.x2).contains(local)
-            if inside { self.aim(at: local, carried: carried, moving: tile) } else { self.clearAim() }
+            if inside { self.aim(at: local, carried: carried, moving: tile, multiple: multiple) } else { self.clearAim() }
             let point = window.convertPoint(fromScreen: last)
             self.scrollNearEdge(at: inside ? point : nil) { [weak self] in
                 guard let self, let window = self.window else { return }
-                self.aim(at: self.convert(window.convertPoint(fromScreen: last), from: nil), carried: carried, moving: tile)
+                self.aim(at: self.convert(window.convertPoint(fromScreen: last), from: nil), carried: carried,
+                         moving: tile, multiple: multiple)
             }
-            copy.showsAlternate = self.onDragMove?(favorite, last) ?? false
+            // The whole set asks the window for its space dot, its space flip and its tree, not just a lone card.
+            let overList = self.onDragMove?(favorite, last) ?? false
+            copy.showsAlternate = multiple || overList
+
             // Over the tree's line, the card keeps its fixed lead, so the line's indent shows and the card stays on screen.
             if let (_, list) = SidebarListView.list(at: last), list.lineScreenRect != nil {
                 copy.hangClearOfLine()
             }
+            // A card drag also asks the target window directly: the card grids' bar or the list's line, and the drop
+            // that follows it, come from this answer whichever grid the drag started in. A private window refuses the
+            // set before any aim is made.
+            if !privateSource, let (controller, list) = SidebarListView.list(at: last), let targetWindow = list.window {
+                let localPoint = targetWindow.convertPoint(fromScreen: last)
+                let overCards = controller.listDragOverFavorites(
+                    at: localPoint,
+                    carrying: TabManager.SplitSide(kind: self.kind, inSplit: !tile.partners.isEmpty),
+                    multiple: multiple)
+                if controller.tabManager.isPrivate {
+                    list.externalHover(at: nil)
+                    controller.clearCardDropTargets()
+                } else if overCards {
+                    list.externalHover(at: nil)
+                } else {
+                    list.externalHover(at: last, allowsPinned: true, carrying: .bookmark(favorite.id),
+                                       closingAutoOpened: false)
+                    // Held at the tree's edge, the tree scrolls under the pointer as it does for a row.
+                    list.externalEdgeAutoscroll(at: last)
+                }
+            }
         }) { released in
             self.scrollNearEdge(at: nil)
+            if let (_, list) = SidebarListView.list(at: last) { list.externalEdgeAutoscroll(at: nil) }
             let split = self.splitTarget, index = self.dropIndex
             self.clearAim()
             var landing: NSView? = tile
             if released == nil {
                 copy.showsAlternate = false
             } else if inside {
-                if let split {
+                if let split, moving.count == 1 {
                     self.onJoin?(favorite, split.id, split.onRight)
+                } else if moving.count > 1, let onReorderSet = self.onReorderSet {
+                    // The bar counts the carried cards where they are; past them, everything is that many places
+                    // earlier. The set keeps its grid order.
+                    var slot = index ?? from
+                    slot -= moving.filter { id in
+                        guard let at = self.tiles.firstIndex(where: { $0.bookmark?.id == id }) else { return false }
+                        return at < slot
+                    }.count
+                    onReorderSet(moving, slot)
                 } else {
                     // The bar counts the carried favorite where it is; past it, everything is one place earlier.
                     var slot = index ?? from
@@ -533,6 +651,7 @@ final class FavoritesView: NSView {
                 copy.showsAlternate = false
             }
             self.onDragEnd?(released == nil)
+            self.draggingIDs = []
             tile.alphaValue = 1
             copy.land(on: landing)
         }
@@ -555,7 +674,7 @@ final class FavoritesView: NSView {
         let gap = Tokens.Sidebar.favoriteGap
         // As many columns as fit or were chosen, every tile one size, a shorter last row from the left. A lone
         // favorite is never wider than two would be: half the row, not a long bar around a small icon.
-        let columns = foldedSide == nil ? max(2, min(Self.columns(for: bounds.width, count: all.count), all.count)) : 1
+        let columns = columnsOverride ?? (foldedSide == nil ? max(2, min(Self.columns(for: bounds.width, count: all.count), all.count)) : 1)
         let width = foldedSide ?? (bounds.width - gap * CGFloat(columns - 1)) / CGFloat(columns)
         for (i, tile) in all.enumerated() {
             let row = i / columns, column = i % columns
@@ -599,6 +718,8 @@ final class FavoriteTile: InteractiveView {
     /// Page loaded in the background: shown with a fine edge. Not for sleeping pages or ones not loaded since relaunch,
     /// which look unopened (#205).
     private(set) var isOpen = false { didSet { if oldValue != isOpen { stateDidChange(animated: false) } } }
+    /// Picked with ⌘-click or ⇧-click, as a row in the list is: the accent rim marks it.
+    var isMarked = false { didSet { if oldValue != isMarked { stateDidChange(animated: false) } } }
 
     /// Tile style in tab row terms: the current one gets the selected card, a loaded one the open edge, others neither.
     enum Look: Equatable { case closed, open, selected }
@@ -813,8 +934,10 @@ final class FavoriteTile: InteractiveView {
     private var partnerTokens: [SignalToken] = []
     /// The Developer Mode chip follows the space's color as it changes, or another space is shown.
     private lazy var themeToken: SignalToken = Brand.themeChanged.observe { [weak self] in
-        guard let self, self.inDeveloperMode else { return }
-        self.icon.developerBadge = Brand.Theme.for(self).badge
+        guard let self else { return }
+        if self.inDeveloperMode { self.icon.developerBadge = Brand.Theme.for(self).badge }
+        // The selected and picked edges are the space's accent: redraw them in the space now showing.
+        self.stateDidChange(animated: false)
     }
     /// An icon that arrives later (fetched, or saved by a visit) shows at once, not only after a relaunch.
     private var iconToken: SignalToken?
@@ -839,6 +962,7 @@ final class FavoriteTile: InteractiveView {
         addSubview(dropHalf, positioned: .below, relativeTo: icon)
         setAccessibilityRole(.button)
         describe()
+        _ = themeToken
         if TouchGestures.isAvailable { addTouchWatch() }
     }
 
@@ -996,8 +1120,9 @@ final class FavoriteTile: InteractiveView {
         // than being stretched and blurred.
         let inset = Tokens.Metric.dropInset
         dropHalf.frame = NSRect(x: splitSide == 1 ? bounds.midX : inset, y: inset, width: bounds.width / 2 - inset, height: bounds.height - inset * 2)
-        dropHalf.color = Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropAlpha)
-        dropHalf.layer?.borderColor = cgColor(Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
+        let accent = Brand.Theme.for(self).accent
+        dropHalf.color = accent.withAlphaComponent(Tokens.Color.dropAlpha)
+        dropHalf.layer?.borderColor = cgColor(accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
         if let regions, regions.count == partners.count + 1, partners.count > 1 {
             // A tile group: a small icon for each page, placed as the pages share the page area, in a grid of two
             // columns and two rows; a half sits across the two cells it covers.
@@ -1046,6 +1171,9 @@ final class FavoriteTile: InteractiveView {
         hint.frame = NSRect(x: bounds.width - edge - hint.width, y: isFlipped ? edge : bounds.height - height - edge, width: hint.width, height: height)
     }
 
+    /// Redraws the card's edge, rim and icons in the space's current color, without a state change.
+    func refreshLook() { stateDidChange(animated: false) }
+
     override func stateDidChange(animated: Bool) {
         // VoiceOver says which favorite you're on and which are open, as it does for tab rows.
         let state = isSelected ? String(localized: "current tab", comment: "Spoken by VoiceOver after a tab row's name: it's the tab you're on.") : isOpen ? String(localized: "open", comment: "Spoken by VoiceOver after a favorite's name: its page is loaded.") : nil
@@ -1055,10 +1183,11 @@ final class FavoriteTile: InteractiveView {
         setAccessibilitySelected(isSelected)
         // In the space's color, so it follows the space as the tile's own fill does.
         icon.developerBadge = inDeveloperMode ? Brand.Theme.for(self).badge : nil
+        let theme = Brand.Theme.for(self)
         if isPlaceholder {
             // Where the first favorite will land: the drop target's look.
-            layer?.backgroundColor = cgColor(Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropAlpha))
-            layer?.borderColor = cgColor(Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
+            layer?.backgroundColor = cgColor(theme.accent.withAlphaComponent(Tokens.Color.dropAlpha))
+            layer?.borderColor = cgColor(theme.accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
             layer?.borderWidth = Tokens.Metric.dropEdge
             return
         }
@@ -1068,14 +1197,16 @@ final class FavoriteTile: InteractiveView {
             return
         }
         // Space-tinted tile, lighter on hover; the open wash while loaded, as a pinned row has. The current one uses the selected card.
-        let fill = isSelected ? (isHovered ? Tokens.Chrome.cardHover : Tokens.Chrome.card)
+        let fill = isMarked ? theme.accent.withAlphaComponent(isHovered ? 0.26 : 0.2)
+            : isSelected ? (isHovered ? Tokens.Chrome.cardHover : Tokens.Chrome.card)
             : isPressed ? Tokens.Chrome.fieldPressed
             : isOpen ? (isHovered ? Tokens.Chrome.openTileHover : Tokens.Chrome.openTile)
             : isHovered ? Tokens.Chrome.tileHover : Tokens.Chrome.tile
         layer?.set(backgroundColor: cgColor(fill), animated: animated && !isHovered, duration: Tokens.Motion.selection)
         Tokens.Motion.withoutAnimation {
-            layer?.borderWidth = isSelected ? Tokens.Metric.hairline : 0
-            layer?.borderColor = cgColor(Tokens.Chrome.cardEdge)
+            // The picked card wears the accent rim, heavier than the hairline an open or current tile has.
+            layer?.borderWidth = isMarked ? Tokens.Metric.focusRing : isSelected ? Tokens.Metric.hairline : 0
+            layer?.borderColor = cgColor(isMarked ? theme.accent : Tokens.Chrome.cardEdge)
             setCardShadow(isSelected)
         }
         if !audioButton.isHidden { SpeakerBadge.refreshColor(audioButton) }
