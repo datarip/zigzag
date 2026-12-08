@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Zigzag
@@ -422,6 +423,54 @@ struct LiveFoldersTests {
         defer { hidden.invalidate() }
         hidden.openBookmark(page)
         #expect(live.isUnread(bookmark: page.id))
+    }
+
+    /// A live page dropped on a group's row middle joins the group last, and the feed keeps its own copy in order.
+    /// One undo puts the feed and the group back as they were.
+    @Test func aLivePageDroppedOnAGroupsMiddleKeepsTheFoldersCopy() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let folder = try #require(Library.shared.addLiveFolder(named: "Feed", source: .feed(URL(string: "https://example.com/f")!),
+                                                              limit: 25, namedByFeed: false, in: space))
+        Library.shared.setLiveItems(items(["a", "b", "c"]), ofFolder: folder.id)
+        let feedBefore = Library.shared.allBookmarkIDs(inFolder: folder.id)
+        let tabs = ["One", "Two", "Three"].map { title in
+            Tab(url: URL(string: "https://example.com/\(title.lowercased())")!, title: title, spaceID: space)
+        }
+        manager.adopt(tabs, in: space)
+        let group = try #require(manager.makeGroup(with: [tabs[0], tabs[1]], name: "Reading"))
+        manager.move(tabs[1], to: 1, nesting: .under(tabs[0].id))
+        manager.setGroupOpen(group, true)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        controller.window?.orderFront(nil)
+        defer { controller.window?.close() }
+        let list = controller.sidebar.list
+        list.reload(animated: false)
+        list.layoutSubtreeIfNeeded()
+        let window = try #require(controller.window)
+        let frame = try #require(Dictionary(uniqueKeysWithValues: list.debugRows())["group:Reading"])
+        let point = window.convertPoint(toScreen: NSPoint(x: frame.midX, y: window.frame.height - frame.midY))
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        defer { finger.cancel() }
+        #expect(list.debugBeginDrag("pin:A"), "the live page starts its drag")
+        finger.move(to: point)
+        finger.release(at: point)
+
+        #expect(manager.tabs(inGroup: group).map(\.displayTitle) == ["One", "Two", "A"],
+                "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
+        #expect(manager.group(group)?.isOpen == true)
+        #expect(titles(folder.id) == ["A", "B", "C"], "the feed keeps its copy and its order")
+        // The copy is a new page; the folder's three pages stay three.
+        #expect(Library.shared.allBookmarkIDs(inFolder: folder.id).count == 3)
+
+        controller.sidebarUndo.undo()
+        #expect(manager.tabs(inGroup: group).map(\.displayTitle) == ["One", "Two"])
+        #expect(manager.group(group)?.isOpen == true)
+        #expect(Library.shared.allBookmarkIDs(inFolder: folder.id) == feedBefore)
     }
 
     /// Its menu says when it last fetched, in words, or that it's fetching; a failure keeps the last good time, and

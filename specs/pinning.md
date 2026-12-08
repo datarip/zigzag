@@ -263,9 +263,10 @@
   Test: LiveFoldersTests.fetchesAgainOnlyForWhatChanged
 - A fetch that fails → no alert; the folder's menu says Couldn’t Refresh with the reason and Try Again.
   Test: SidebarRowMenuTests.aLiveFoldersMenuReadsRefreshesEditsAndDeletes
-- Dragging a page out of a live folder → it's pinned where it's dropped, and the folder keeps its own; nothing can be dropped into one.
+- Dragging a page out of a live folder → it's pinned where it's dropped, and the folder keeps its own. Nothing can be dropped into one. On a tab group's row middle or the short line at its right edge it becomes the group's last tab, for an open or closed group, in the same space, by another space's dot or swipe, or from another window. Above a group's first tab, between its tabs, and below its last, the line shows where the page will land and it lands there; the group row's middle still takes it last. The same shape of group takes it the same way in every space. The folder keeps its page and its order, and one ⌘Z puts the page back in the feed and leaves the group as it was.
   Test: LiveFoldersTests.itsPagesAreItsFeedsAlone
   Test: LiveFoldersTests.aLivePageDroppedOnAGroupsMiddleKeepsTheFoldersCopy
+  Test: SidebarCardDragTests.aLivePageHeldOverAGroupGapShowsTheLine
 - Delete Live Folder, or ⌘⌫ on a picked live folder → the folder and its feed pages go; ⌘Z brings them back. Several picked live folders say Delete n Live Folders and go in one ⌘Z. A live folder in a mixed pick says Delete n items and counts once. A live folder's page picked alone is never deleted: it stays in its feed. A private window offers no live folder delete.
   Test: SidebarRowMenuTests.aLiveFoldersMenuReadsRefreshesEditsAndDeletes
   Test: SidebarRowMenuTests.theLiveFolderDeleteTitlesSayHowMany
@@ -288,6 +289,14 @@
   Test: SidebarRowMenuTests.theLiveFolderSheetSaysWhatItShowsAndHowOften
 - The New and Edit Live Folder sheet's icon → the folder's own, as its sidebar row shows it (a chosen icon, else its site's), the feed mark while a new one has no source yet; clicking it opens the grid Change Icon… opens, and the icon picked there is kept on Save or Add.
   Test: SidebarRowMenuTests.theLiveFolderSheetsIconIsTheFoldersAndChangesIt
+- Picked live folder pages → Mark as Read or Mark as Unread for the pages that need it, Copy Link with one clean address on each line, and Add to Favorites. Unpin, Remove Pinned Pages, Add to Folder, Move to Tabs and Move to Space are never offered. A mixed pick counts only the real pins for the pin items, and the live pages stay in their feed.
+  Test: SidebarRowMenuTests.aPickedLiveFolderPagesOfferReadCopyAndFavoritesButNoPinActions
+  Test: SidebarRowMenuTests.aPickedLiveFolderPageReadActionUpdatesTheDot
+  Test: SidebarRowMenuTests.aMixedLiveAndPinnedPickCountsOnlyRealPins
+- One live folder page's own menu → unchanged: Mark as Read or Unread, Copy Link and Add to Favorites, never a pin action.
+  Test: SidebarRowMenuTests.aSingleLiveFolderPageMenuIsUnchanged
+- Copy Link on several picked live folder pages → each clean address on a line of its own, with the titles linked as rich text.
+  Test: CleanLinkTests.bulkCopyWritesOneCleanLinkPerLine
 
 ## Pinned tabs as tiles
 - Settings › Appearance › Pinned tabs as tiles, off by default → pinned pages are rows under the space's name.

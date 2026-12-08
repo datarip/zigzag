@@ -2073,3 +2073,566 @@ extension SidebarCardDragTests {
         controller.sidebar.layoutSubtreeIfNeeded()
     }
 }
+
+extension SidebarCardDragTests {
+    /// A live folder and its pages, newest first, in a space.
+    private func liveFolder(in space: UUID, titles: [String]) throws -> (folder: BookmarkFolder, pages: [Bookmark]) {
+        let folder = try #require(Library.shared.addLiveFolder(named: "Feed", source: .feed(URL(string: "https://example.com/feed")!),
+                                                              limit: 25, namedByFeed: false, in: space))
+        let items = titles.enumerated().map { index, title in
+            LiveItem(key: "p\(index)", url: URL(string: "https://example.com/live/\(index)")!, title: title, bookmarkID: UUID())
+        }
+        Library.shared.setLiveItems(items, ofFolder: folder.id)
+        let pages = Library.shared.allBookmarkIDs(inFolder: folder.id).compactMap { Library.shared.bookmark($0) }
+        return (folder, pages)
+    }
+
+    /// A row's middle as a screen point.
+    private func middle(_ name: String, in list: SidebarListView, window: NSWindow) -> NSPoint {
+        let frame = rows(list)[name]!
+        return window.convertPoint(toScreen: NSPoint(x: frame.midX, y: window.frame.height - frame.midY))
+    }
+
+    /// A live page let go on a closed group's row after the dot switched the space: it lands inside, last, and the
+    /// group stays closed. One undo puts the page and the group back.
+    @Test func aLivePageDroppedOnAGroupByTheDotLandsInside() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Live page dot group").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let group = try titledGroup(manager, in: other, name: "Reading", open: false)
+            let groupBefore = manager.tabs(inGroup: group).map(\.displayTitle)
+            let tabsBefore = manager.tabs(in: other).map(\.id)
+            let live = try liveFolder(in: personal, titles: ["L1", "L2"])
+            let feedBefore = Library.shared.allBookmarkIDs(inFolder: live.folder.id)
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            redraw(controller)
+            let dot = try #require(controller.sidebar.dot(for: other))
+            let window = try #require(controller.window)
+            let dotPoint = window.convertPoint(toScreen: dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(controller.sidebar.list.debugBeginDrag("pin:L1"), "the live page starts its drag")
+            finger.move(to: dotPoint)
+            controller.listSwitchSpaceDuringDrag(other)
+            #expect(manager.currentSpaceID == other, "the dot switches before the release")
+            redraw(controller)
+            controller.sidebar.list.refreshDuringDrag()
+            let point = middle("group:Reading", in: controller.sidebar.list, window: window)
+            finger.move(to: point)
+            finger.release(at: point)
+
+            #expect(manager.tabs(inGroup: group).map(\.displayTitle) == groupBefore + ["L1"],
+                    "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
+            #expect(manager.group(group)?.isOpen == false, "the closed group stays closed")
+            #expect(manager.tabs(in: other).map(\.displayTitle) == ["One", "Two", "L1", "Three"])
+
+            controller.sidebarUndo.undo()
+            #expect(manager.tabs(inGroup: group).map(\.displayTitle) == groupBefore)
+            #expect(manager.tabs(in: other).map(\.id) == tabsBefore)
+            #expect(manager.group(group)?.isOpen == false)
+            #expect(Library.shared.allBookmarkIDs(inFolder: live.folder.id) == feedBefore)
+        }
+    }
+
+    /// The same drop after a space swipe: the live page joins the open group last, the group stays open, and one undo
+    /// takes the page and the group back.
+    @Test func aLivePageDroppedOnAGroupByTheSwipeLandsInside() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Live page swipe group").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let group = try titledGroup(manager, in: other, name: "Reading", open: true)
+            let groupBefore = manager.tabs(inGroup: group).map(\.displayTitle)
+            let tabsBefore = manager.tabs(in: other).map(\.id)
+            let live = try liveFolder(in: personal, titles: ["L1", "L2"])
+            let feedBefore = Library.shared.allBookmarkIDs(inFolder: live.folder.id)
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            redraw(controller)
+            let window = try #require(controller.window)
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(controller.sidebar.list.debugBeginDrag("pin:L1"), "the live page starts its drag")
+            #expect(controller.sidebar.onSwipeSpace?(1) == true, "the swipe changes the space")
+            #expect(manager.currentSpaceID == other)
+            redraw(controller)
+            controller.sidebar.list.refreshDuringDrag()
+            let point = middle("group:Reading", in: controller.sidebar.list, window: window)
+            finger.move(to: point)
+            finger.release(at: point)
+
+            #expect(manager.tabs(inGroup: group).map(\.displayTitle) == groupBefore + ["L1"],
+                    "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
+            #expect(manager.group(group)?.isOpen == true, "the open group stays open")
+            #expect(manager.tabs(in: other).map(\.displayTitle) == ["One", "Two", "L1", "Three"])
+
+            controller.sidebarUndo.undo()
+            #expect(manager.tabs(inGroup: group).map(\.displayTitle) == groupBefore)
+            #expect(manager.tabs(in: other).map(\.id) == tabsBefore)
+            #expect(manager.group(group)?.isOpen == true)
+            #expect(Library.shared.allBookmarkIDs(inFolder: live.folder.id) == feedBefore)
+        }
+    }
+}
+
+extension SidebarCardDragTests {
+    /// A space with One, Two in a flat group and Three outside, plus a live feed of `titles`.
+    private struct LiveGroupFixture {
+        let space: UUID
+        let manager: TabManager
+        let controller: BrowserWindowController
+        let group: UUID
+        let folder: BookmarkFolder
+        let pages: [Bookmark]
+
+        var window: NSWindow { controller.window! }
+        var list: SidebarListView { controller.sidebar.list }
+    }
+
+    private func liveGroup(in space: UUID? = nil, name: String, open: Bool, at x: CGFloat = 0,
+                           titles: [String] = ["L1", "L2", "L3"]) throws -> LiveGroupFixture {
+        let space = space ?? Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        let tabs = ["One", "Two", "Three"].map {
+            Tab(url: URL(string: "https://example.com/\($0.lowercased())")!, title: $0, spaceID: space)
+        }
+        manager.adopt(tabs, in: space)
+        let group = try #require(manager.makeGroup(with: [tabs[0], tabs[1]], name: name))
+        manager.setGroupOpen(group, open)
+        let live = try liveFolder(in: space, titles: titles)
+        let controller = crossWindow(manager, at: x)
+        return LiveGroupFixture(space: space, manager: manager, controller: controller, group: group,
+                                folder: live.folder, pages: live.pages)
+    }
+
+    /// Holds the live page `name` and lets go at a window point.
+    private func dropLivePage(_ name: String, at point: NSPoint, in list: SidebarListView) {
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        defer { finger.cancel() }
+        #expect(list.debugBeginDrag("pin:\(name)"), "the live page starts its drag")
+        finger.move(to: point)
+        finger.release(at: point)
+    }
+
+    /// The titles a live folder shows.
+    private func feedTitles(_ folder: BookmarkFolder) -> [String] {
+        Library.shared.allBookmarkIDs(inFolder: folder.id).compactMap { Library.shared.bookmark($0)?.title }
+    }
+
+    /// The live page's own pick-up x, so a sideways move is measured from the row, not from the list's edge.
+    private func pickedUpX(_ title: String, in list: SidebarListView) throws -> CGFloat {
+        try #require(rows(list)["pin:\(title)"]).midX
+    }
+
+    /// Above the first tab: the page lands first in the group, stays in its feed, and one undo takes it back.
+    @Test func aLivePageDroppedAboveAGroupsFirstTabLandsFirst() throws {
+        try withLibrary {
+            let f = try liveGroup(name: "Reading", open: true)
+            defer { f.manager.invalidate(); f.controller.window?.close() }
+            let frames = rows(f.list)
+            let first = try #require(frames["tab:One"])
+            let x = try pickedUpX("L1", in: f.list) + 2
+            dropLivePage("L1", at: screenPoint(NSPoint(x: x, y: first.minY + 2), in: f.window), in: f.list)
+
+            #expect(f.manager.tabs(inGroup: f.group).map(\.displayTitle) == ["L1", "One", "Two"],
+                    "group \(f.manager.tabs(inGroup: f.group).map(\.displayTitle))")
+            #expect(f.manager.tabs(in: f.space).map(\.displayTitle) == ["L1", "One", "Two", "Three"],
+                    "tabs \(f.manager.tabs(in: f.space).map(\.displayTitle))")
+            #expect(feedTitles(f.folder) == ["L1", "L2", "L3"], "feed \(feedTitles(f.folder))")
+
+            f.controller.sidebarUndo.undo()
+            #expect(!f.manager.tabs(in: f.space).contains { $0.displayTitle == "L1" })
+            #expect(feedTitles(f.folder) == ["L1", "L2", "L3"])
+        }
+    }
+
+    /// Between the group's two tabs: it joins them there.
+    @Test func aLivePageDroppedBetweenAGroupsTabsJoinsItThere() throws {
+        try withLibrary {
+            let f = try liveGroup(name: "Reading", open: true)
+            defer { f.manager.invalidate(); f.controller.window?.close() }
+            let frames = rows(f.list)
+            let second = try #require(frames["tab:Two"])
+            let x = try pickedUpX("L1", in: f.list) + 2
+            dropLivePage("L1", at: screenPoint(NSPoint(x: x, y: second.minY + 2), in: f.window), in: f.list)
+
+            #expect(f.manager.tabs(inGroup: f.group).map(\.displayTitle) == ["One", "L1", "Two"],
+                    "group \(f.manager.tabs(inGroup: f.group).map(\.displayTitle))")
+            #expect(f.manager.tabs(in: f.space).map(\.displayTitle) == ["One", "L1", "Two", "Three"],
+                    "tabs \(f.manager.tabs(in: f.space).map(\.displayTitle))")
+            let landed = try #require(f.manager.tabs(in: f.space).first { $0.displayTitle == "L1" })
+            #expect(landed.parentID == nil, "the line at the group's level never nests, parent \(String(describing: landed.parentID))")
+        }
+    }
+
+    /// A live page held over a group's gap shows the line it will land at: above the first tab, between its tabs, and
+    /// below its last. The group row's own middle is the exception: it takes the page last and lights the row.
+    @Test func aLivePageHeldOverAGroupGapShowsTheLine() throws {
+        try withLibrary {
+            let f = try liveGroup(name: "Reading", open: true)
+            defer { f.manager.invalidate(); f.controller.window?.close() }
+            let frames = rows(f.list)
+            let first = try #require(frames["tab:One"])
+            let second = try #require(frames["tab:Two"])
+            let after = try #require(frames["tab:Three"])
+            let x = try pickedUpX("L1", in: f.list) + 2
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(f.list.debugBeginDrag("pin:L1"), "the live page starts its drag")
+            for (name, frame) in [("above the first tab", first), ("between the group's tabs", second),
+                                  ("below the group's last tab", after)] {
+                finger.move(to: screenPoint(NSPoint(x: x, y: frame.minY + 2), in: f.window))
+                let line = try #require(f.list.debugInsertionLine, "the line shows \(name)")
+                #expect(line.width > 0, "the line shows \(name)")
+                #expect(f.list.debugDragLine()?.y == 1, "the line is at the group's level \(name)")
+            }
+        }
+    }
+
+    /// Below the group's last tab: it joins the group last.
+    @Test func aLivePageDroppedBelowAGroupsLastTabJoinsItLast() throws {
+        try withLibrary {
+            let f = try liveGroup(name: "Reading", open: true)
+            defer { f.manager.invalidate(); f.controller.window?.close() }
+            let frames = rows(f.list)
+            let after = try #require(frames["tab:Three"])
+            let x = try pickedUpX("L1", in: f.list) + 2
+            dropLivePage("L1", at: screenPoint(NSPoint(x: x, y: after.minY + 2), in: f.window), in: f.list)
+
+            #expect(f.manager.tabs(inGroup: f.group).map(\.displayTitle) == ["One", "Two", "L1"],
+                    "group \(f.manager.tabs(inGroup: f.group).map(\.displayTitle))")
+            #expect(f.manager.tabs(in: f.space).map(\.displayTitle) == ["One", "Two", "L1", "Three"],
+                    "tabs \(f.manager.tabs(in: f.space).map(\.displayTitle))")
+            let landed = try #require(f.manager.tabs(in: f.space).first { $0.displayTitle == "L1" })
+            #expect(landed.parentID == nil, "the group's own level, parent \(String(describing: landed.parentID))")
+        }
+    }
+
+    /// Below the last tab and one step right: the page nests under that member.
+    @Test func aLivePageDroppedBelowAGroupsLastTabPastAStepNestsUnderIt() throws {
+        try withLibrary {
+            let f = try liveGroup(name: "Reading", open: true)
+            defer { f.manager.invalidate(); f.controller.window?.close() }
+            let frames = rows(f.list)
+            let after = try #require(frames["tab:Three"])
+            let groupTab = try #require(f.manager.tabs(inGroup: f.group).last)
+            let x = try pickedUpX("L1", in: f.list) + SidebarListView.indent(depth: 2) + 2
+            dropLivePage("L1", at: screenPoint(NSPoint(x: x, y: after.minY + 2), in: f.window), in: f.list)
+
+            let landed = try #require(f.manager.tabs(in: f.space).first { $0.displayTitle == "L1" })
+            #expect(landed.parentID == groupTab.id, "parent \(String(describing: landed.parentID))")
+            #expect(landed.groupID == f.group, "group \(String(describing: landed.groupID))")
+            #expect(f.manager.tabs(inGroup: f.group).map(\.displayTitle) == ["One", "Two", "L1"],
+                    "group \(f.manager.tabs(inGroup: f.group).map(\.displayTitle))")
+        }
+    }
+
+    /// Above the first tab, Personal and Other give the same result for a group of the same shape.
+    @Test func aLivePageDroppedAboveAGroupLandsTheSameInPersonalAndOther() throws {
+        try withLibrary {
+            @MainActor func landed(_ space: UUID?, titles: [String]) throws -> [String] {
+                let f = try liveGroup(in: space, name: "Reading", open: true, titles: titles)
+                defer { f.manager.invalidate(); f.controller.window?.close() }
+                let first = try #require(rows(f.list)["tab:One"])
+                let x = try pickedUpX(titles[0], in: f.list) + 2
+                dropLivePage(titles[0], at: screenPoint(NSPoint(x: x, y: first.minY + 2), in: f.window), in: f.list)
+                #expect(f.manager.tabs(inGroup: f.group).count == 3,
+                        "\(f.space) group \(f.manager.tabs(inGroup: f.group).map(\.displayTitle))")
+                return f.manager.tabs(in: f.space).map(\.displayTitle)
+            }
+            let personal = try landed(nil, titles: ["L1", "L2", "L3"])
+            let otherSpace = Library.shared.addSpace(name: "Live page other").id
+            let other = try landed(otherSpace, titles: ["O1", "O2", "O3"])
+            #expect(personal == ["L1", "One", "Two", "Three"], "Personal \(personal)")
+            #expect(other == ["O1", "One", "Two", "Three"], "Other \(other)")
+        }
+    }
+
+    /// Between the group's tabs, Personal and Other give the same result for a group of the same shape.
+    @Test func aLivePageDroppedBetweenAGroupsTabsLandsTheSameInPersonalAndOther() throws {
+        try withLibrary {
+            @MainActor func landed(_ space: UUID?, titles: [String]) throws -> [String] {
+                let f = try liveGroup(in: space, name: "Reading", open: true, titles: titles)
+                defer { f.manager.invalidate(); f.controller.window?.close() }
+                let second = try #require(rows(f.list)["tab:Two"])
+                let x = try pickedUpX(titles[0], in: f.list) + 2
+                dropLivePage(titles[0], at: screenPoint(NSPoint(x: x, y: second.minY + 2), in: f.window), in: f.list)
+                #expect(f.manager.tabs(inGroup: f.group).count == 3,
+                        "\(f.space) group \(f.manager.tabs(inGroup: f.group).map(\.displayTitle))")
+                return f.manager.tabs(in: f.space).map(\.displayTitle)
+            }
+            let personal = try landed(nil, titles: ["L1", "L2", "L3"])
+            let otherSpace = Library.shared.addSpace(name: "Live page other between").id
+            let other = try landed(otherSpace, titles: ["O1", "O2", "O3"])
+            #expect(personal == ["One", "L1", "Two", "Three"], "Personal \(personal)")
+            #expect(other == ["One", "O1", "Two", "Three"], "Other \(other)")
+        }
+    }
+
+    /// After the dot switches the space, the same gap lands the live page in the group.
+    @Test func aLivePageDroppedOnAGroupByTheDotLandsAtTheSameGap() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Live page dot gap").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let probe = try liveGroupForManager(manager, in: other, name: "Reading", open: true)
+            let live = try liveFolder(in: personal, titles: ["L1", "L2"])
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            redraw(controller)
+            let dot = try #require(controller.sidebar.dot(for: other))
+            let window = try #require(controller.window)
+            let dotPoint = window.convertPoint(toScreen: dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil))
+            let grabX = try pickedUpX("L1", in: controller.sidebar.list)
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(controller.sidebar.list.debugBeginDrag("pin:L1"), "the live page starts its drag")
+            finger.move(to: dotPoint)
+            controller.listSwitchSpaceDuringDrag(other)
+            #expect(manager.currentSpaceID == other, "the dot switches before the release")
+            redraw(controller)
+            controller.sidebar.list.refreshDuringDrag()
+            let first = try #require(rows(controller.sidebar.list)["tab:One"])
+            let x = grabX + 2
+            let point = screenPoint(NSPoint(x: x, y: first.minY + 2), in: window)
+            finger.move(to: point)
+            let shownSection = controller.sidebar.list.debugDragSection()
+            let shownIndex = controller.sidebar.list.debugDragDropIndex()
+            finger.release(at: point)
+
+            #expect(manager.tabs(inGroup: probe.group).map(\.displayTitle) == ["L1", "One", "Two"],
+                    "group \(manager.tabs(inGroup: probe.group).map(\.displayTitle)) section \(shownSection ?? "nil") index \(String(describing: shownIndex))")
+            #expect(manager.tabs(in: other).map(\.displayTitle) == ["L1", "One", "Two", "Three"],
+                    "tabs \(manager.tabs(in: other).map(\.displayTitle))")
+            #expect(Library.shared.allBookmarkIDs(inFolder: live.folder.id).count == 2, "the feed keeps its pages")
+        }
+    }
+
+    /// After the swipe switches the space, the same gap lands the live page in the group.
+    @Test func aLivePageDroppedOnAGroupByASwipeLandsAtTheSameGap() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Live page swipe gap").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let probe = try liveGroupForManager(manager, in: other, name: "Reading", open: true)
+            let live = try liveFolder(in: personal, titles: ["L1", "L2"])
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            redraw(controller)
+            let window = try #require(controller.window)
+            let grabX = try pickedUpX("L1", in: controller.sidebar.list)
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(controller.sidebar.list.debugBeginDrag("pin:L1"), "the live page starts its drag")
+            #expect(controller.sidebar.onSwipeSpace?(1) == true, "the swipe changes the space")
+            #expect(manager.currentSpaceID == other)
+            redraw(controller)
+            controller.sidebar.list.refreshDuringDrag()
+            let second = try #require(rows(controller.sidebar.list)["tab:Two"])
+            let x = grabX + 2
+            let point = screenPoint(NSPoint(x: x, y: second.minY + 2), in: window)
+            finger.move(to: point)
+            let shownSection = controller.sidebar.list.debugDragSection()
+            let shownIndex = controller.sidebar.list.debugDragDropIndex()
+            finger.release(at: point)
+
+            #expect(manager.tabs(inGroup: probe.group).map(\.displayTitle) == ["One", "L1", "Two"],
+                    "group \(manager.tabs(inGroup: probe.group).map(\.displayTitle)) section \(shownSection ?? "nil") index \(String(describing: shownIndex))")
+            #expect(manager.tabs(in: other).map(\.displayTitle) == ["One", "L1", "Two", "Three"],
+                    "tabs \(manager.tabs(in: other).map(\.displayTitle))")
+            #expect(Library.shared.allBookmarkIDs(inFolder: live.folder.id).count == 2, "the feed keeps its pages")
+        }
+    }
+
+    /// A picked set of live pages dropped by the dot lands at the same gap, in order, in one undo.
+    @Test func aPickedSetOfLivePagesDroppedByTheDotLandsAtTheSameGap() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Live page picked dot gap").id
+            let manager = TabManager(spaceID: personal)
+            defer { manager.invalidate() }
+            let probe = try liveGroupForManager(manager, in: other, name: "Reading", open: true)
+            let live = try liveFolder(in: personal, titles: ["L1", "L2", "L3"])
+            let controller = crossWindow(manager, at: 0)
+            defer { controller.window?.close() }
+            redraw(controller)
+            controller.sidebar.list.mark(pins: [live.pages[0].id, live.pages[1].id])
+            #expect(controller.sidebar.list.marked.count == 2)
+            let dot = try #require(controller.sidebar.dot(for: other))
+            let window = try #require(controller.window)
+            let dotPoint = window.convertPoint(toScreen: dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil))
+            let grabX = try pickedUpX("L1", in: controller.sidebar.list)
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(controller.sidebar.list.debugBeginDrag("pin:L1"), "the picked set starts its drag")
+            finger.move(to: dotPoint)
+            controller.listSwitchSpaceDuringDrag(other)
+            redraw(controller)
+            controller.sidebar.list.refreshDuringDrag()
+            let first = try #require(rows(controller.sidebar.list)["tab:One"])
+            let point = screenPoint(NSPoint(x: grabX + 2, y: first.minY + 2), in: window)
+            finger.move(to: point)
+            finger.release(at: point)
+
+            #expect(manager.tabs(inGroup: probe.group).map(\.displayTitle) == ["L1", "L2", "One", "Two"],
+                    "group \(manager.tabs(inGroup: probe.group).map(\.displayTitle))")
+            #expect(manager.tabs(in: other).map(\.displayTitle) == ["L1", "L2", "One", "Two", "Three"],
+                    "tabs \(manager.tabs(in: other).map(\.displayTitle))")
+            #expect(Library.shared.allBookmarkIDs(inFolder: live.folder.id).count == 3, "the feed keeps its pages")
+
+            controller.sidebarUndo.undo()
+            #expect(manager.tabs(in: other).map(\.displayTitle) == ["One", "Two", "Three"],
+                    "tabs \(manager.tabs(in: other).map(\.displayTitle))")
+            #expect(Library.shared.allBookmarkIDs(inFolder: live.folder.id).count == 3, "the feed keeps its pages")
+        }
+    }
+
+    /// A live page dropped on a group keeps its feed page after the tab opens.
+    @Test func aLivePageDroppedOnAGroupKeepsItsFeedPage() throws {
+        try withLibrary {
+            let f = try liveGroup(name: "Reading", open: true)
+            defer { f.manager.invalidate(); f.controller.window?.close() }
+            let original = feedTitles(f.folder)
+            let second = try #require(rows(f.list)["tab:Two"])
+            let x = try pickedUpX("L1", in: f.list) + 2
+            dropLivePage("L1", at: screenPoint(NSPoint(x: x, y: second.minY + 2), in: f.window), in: f.list)
+
+            #expect(feedTitles(f.folder) == original, "feed \(feedTitles(f.folder))")
+            #expect(f.manager.tabs(in: f.space).contains { $0.displayTitle == "L1" }, "the tab opened")
+            let landed = try #require(f.manager.tabs(in: f.space).first { $0.displayTitle == "L1" })
+            #expect(landed.bookmarkID == nil, "the tab is not still the pin")
+        }
+    }
+
+    /// One undo removes the new tab and leaves the feed page.
+    @Test func undoAfterALivePageJoinsAGroupRemovesTheTabAndKeepsTheFeed() throws {
+        try withLibrary {
+            let f = try liveGroup(name: "Reading", open: true)
+            defer { f.manager.invalidate(); f.controller.window?.close() }
+            let originalTabs = f.manager.tabs(in: f.space).map(\.id)
+            let second = try #require(rows(f.list)["tab:Two"])
+            let x = try pickedUpX("L1", in: f.list) + 2
+            dropLivePage("L1", at: screenPoint(NSPoint(x: x, y: second.minY + 2), in: f.window), in: f.list)
+            #expect(f.manager.tabs(in: f.space).count == originalTabs.count + 1, "the tab opened")
+
+            f.controller.sidebarUndo.undo()
+            #expect(f.manager.tabs(in: f.space).map(\.id) == originalTabs, "the one undo removes the tab")
+            #expect(feedTitles(f.folder) == ["L1", "L2", "L3"], "the feed keeps its page")
+        }
+    }
+
+    /// A pinned page at the same gap follows the same path as a live page: the group, not a nest.
+    @Test func aPinnedPageUsesTheSameGapPathAsALivePage() throws {
+        try withLibrary {
+            let f = try liveGroup(name: "Reading", open: true)
+            defer { f.manager.invalidate(); f.controller.window?.close() }
+            let pinned = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/pinned")!,
+                                                                title: "Pinned", to: f.space))
+            f.list.reload(animated: false)
+            f.list.layoutSubtreeIfNeeded()
+            let frames = rows(f.list)
+            let second = try #require(frames["tab:Two"])
+            let pinnedX = try #require(frames["pin:Pinned"]).midX + 2
+            dropLivePage("Pinned", at: screenPoint(NSPoint(x: pinnedX, y: second.minY + 2), in: f.window), in: f.list)
+            let afterPinned = f.manager.tabs(in: f.space).map(\.displayTitle)
+            let pinnedTab = try #require(f.manager.tabs(in: f.space).first { $0.displayTitle == "Pinned" })
+            #expect(afterPinned == ["One", "Pinned", "Two", "Three"], "pinned actual \(afterPinned)")
+            #expect(pinnedTab.groupID == f.group && pinnedTab.parentID == nil,
+                    "pinned group \(String(describing: pinnedTab.groupID)) parent \(String(describing: pinnedTab.parentID))")
+
+            f.list.reload(animated: false)
+            f.list.layoutSubtreeIfNeeded()
+            let secondAgain = try #require(rows(f.list)["tab:Two"])
+            let liveX = try pickedUpX("L1", in: f.list) + 2
+            dropLivePage("L1", at: screenPoint(NSPoint(x: liveX, y: secondAgain.minY + 2), in: f.window), in: f.list)
+            let liveTab = try #require(f.manager.tabs(in: f.space).first { $0.displayTitle == "L1" })
+            #expect(liveTab.groupID == f.group && liveTab.parentID == nil,
+                    "live group \(String(describing: liveTab.groupID)) parent \(String(describing: liveTab.parentID))")
+        }
+    }
+
+    /// Left of the step below the group's last tab, the live page stays outside the group.
+    @Test func aLivePageDroppedOutsideTheGroupStaysOutside() throws {
+        try withLibrary {
+            let f = try liveGroup(name: "Reading", open: true)
+            defer { f.manager.invalidate(); f.controller.window?.close() }
+            let after = try #require(rows(f.list)["tab:Three"])
+            let x = try pickedUpX("L1", in: f.list) - SidebarListView.indent(depth: 1) + 2
+            dropLivePage("L1", at: screenPoint(NSPoint(x: x, y: after.minY + 2), in: f.window), in: f.list)
+
+            let landed = try #require(f.manager.tabs(in: f.space).first { $0.displayTitle == "L1" })
+            #expect(landed.groupID == nil, "group \(String(describing: landed.groupID))")
+            #expect(landed.parentID == nil, "parent \(String(describing: landed.parentID))")
+            #expect(f.manager.tabs(inGroup: f.group).map(\.displayTitle) == ["One", "Two"],
+                    "group \(f.manager.tabs(inGroup: f.group).map(\.displayTitle))")
+            #expect(f.manager.tabs(in: f.space).map(\.displayTitle) == ["One", "Two", "L1", "Three"],
+                    "tabs \(f.manager.tabs(in: f.space).map(\.displayTitle))")
+        }
+    }
+
+    /// Another window makes the same group at the same gap, and the live page's feed stays.
+    @Test func aLivePageDroppedIntoAnotherWindowsGroupGapLandsAtTheSameGap() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Live page other window").id
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = crossWindow(sourceManager, at: 0)
+            let target = crossWindow(targetManager, at: 720)
+            defer { source.window?.close(); target.window?.close() }
+            let group = try groupForManager(targetManager, in: other, name: "Reading", open: true)
+            let live = try liveFolder(in: personal, titles: ["L1", "L2"])
+            source.sidebar.list.reload(animated: false)
+            source.sidebar.list.layoutSubtreeIfNeeded()
+            target.sidebar.list.reload(animated: false)
+            target.sidebar.list.layoutSubtreeIfNeeded()
+
+            let second = try #require(rows(target.sidebar.list)["tab:Two"])
+            let point = screenPoint(NSPoint(x: second.minX + 2, y: second.minY + 2), in: try #require(target.window))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(source.sidebar.list.debugBeginDrag("pin:L1"), "the live page starts its drag")
+            finger.move(to: point)
+            finger.release(at: point)
+
+            #expect(targetManager.tabs(inGroup: group).map(\.displayTitle) == ["One", "L1", "Two"],
+                    "group \(targetManager.tabs(inGroup: group).map(\.displayTitle))")
+            #expect(targetManager.tabs(in: other).map(\.displayTitle) == ["One", "L1", "Two", "Three"],
+                    "tabs \(targetManager.tabs(in: other).map(\.displayTitle))")
+            #expect(feedTitles(live.folder) == ["L1", "L2"], "feed \(feedTitles(live.folder))")
+        }
+    }
+
+    /// A group in a manager the test is already holding.
+    private func liveGroupForManager(_ manager: TabManager, in space: UUID, name: String,
+                                     open: Bool) throws -> (group: UUID, tabs: [Tab]) {
+        let tabs = ["One", "Two", "Three"].map {
+            Tab(url: URL(string: "https://example.com/\($0.lowercased())")!, title: $0, spaceID: space)
+        }
+        manager.adopt(tabs, in: space)
+        let group = try #require(manager.makeGroup(with: [tabs[0], tabs[1]], name: name))
+        manager.setGroupOpen(group, open)
+        return (group, tabs)
+    }
+
+    private func groupForManager(_ manager: TabManager, in space: UUID, name: String,
+                                 open: Bool) throws -> UUID {
+        try liveGroupForManager(manager, in: space, name: name, open: open).group
+    }
+}
+

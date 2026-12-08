@@ -60,6 +60,16 @@ extension BrowserWindowController: NSMenuItemValidation {
         Toast.show(String(localized: "Link copied", comment: "Toast after the page's address is copied."), symbol: "link", in: self)
     }
 
+    /// Copies several links at once, each without tracking parameters and each on a line of its own, with the titles
+    /// as rich text, and shows a toast.
+    func copyLinks(_ links: [(url: URL, title: String?)]) {
+        guard let first = links.first else { return }
+        guard links.count > 1 else { copyLink(first.url, title: first.title); return }
+        CleanLink.write(links.map { (url: FilePages.source(of: $0.url) ?? $0.url, title: $0.title) })
+        Toast.show(String(localized: "Copied \(links.count) Links", comment: "Toast after several pages' addresses are copied. The number is how many."),
+                   symbol: "link", in: self)
+    }
+
     @objc func showDownloads(_ sender: Any?) {
         // From the sidebar's Downloads button; with the sidebar hidden, from its stand-in in the same corner, and the
         // sidebar stays hidden, as you left it.

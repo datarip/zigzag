@@ -129,24 +129,49 @@ enum SidebarMenus {
 
     /// For several picked rows: what makes sense for all of them at once, each item saying how many it acts on.
     /// With pinned pages and tabs picked together, each acts on the rows it makes sense for. The rows stay picked
-    /// after it, wherever they now are, so the next one applies to the same set.
+    /// after it, wherever they now are, so the next one applies to the same set. A live folder's pages read, copy and
+    /// favorite; the pin items count only the real pins, and filing or moving leaves the live pages in their feed.
     static func markedMenu(for items: [SidebarItem], controller: BrowserWindowController) -> NSMenu {
         let manager = controller.tabManager
         let rows = controller.markedTabRows(items)
         // Close and ⌘W close a picked group's tabs too, although the group row keeps them out of the pick.
         let closeTabs = controller.markedCloseTabs(items)
         let pins = controller.markedPinRows(items)
+        // A live folder's pages are its feed's: they read and copy, but never unpin or file, and never move.
+        let live = pins.filter { Library.shared.isLivePage($0) }
+        let realPins = pins.filter { !Library.shared.isLivePage($0) }
+        let movable = items.filter { item in
+            if case .bookmark(let id) = item { return !Library.shared.isLivePage(id) }
+            return true
+        }
         let folders = controller.markedFolderRows(items)
-        let picked = controller.pickedSidebarItems(with: items)
-        let count = items.count
-        // Folders have no tile in the favorites grid, so the item counts only the rows it can take.
+        let picked = controller.pickedSidebarItems(with: movable)
+        // Folders have no tile in the favorites grid, so the item counts only the rows it can take. A live folder's
+        // page stays in it: a favorite is a copy of the page.
         let favoritesCount = items.filter(\.canBeFavorite).count
         // A private window's tabs never join the pins and favorites every window shares.
         let isPrivate = manager.isPrivate
+        var reading: [NSMenuItem] = []
+        let unread = live.filter { LiveFolders.shared.isUnread(bookmark: $0) }
+        if !unread.isEmpty {
+            reading.append(Item(String(localized: "Mark as Read", comment: "Item in the menu of a live folder's page in the sidebar: takes its dot off."),
+                                symbol: "checkmark.circle") { controller.setLivePagesRead(unread, true) })
+        }
+        let read = live.filter { !LiveFolders.shared.isUnread(bookmark: $0) }
+        if !read.isEmpty {
+            reading.append(Item(String(localized: "Mark as Unread", comment: "Item in the menu of a live folder's page in the sidebar: gives it the dot of a new page again."),
+                                symbol: "circle.fill") { controller.setLivePagesRead(read, false) })
+        }
         var page: [NSMenuItem] = []
         let sleepers = controller.markedTabs(items).filter(manager.maySuspend)
         if !sleepers.isEmpty {
             page.append(Item(suspendTitle(sleepers.count), symbol: Symbol.suspend) { controller.suspendWithToast(sleepers) })
+        }
+        if !live.isEmpty {
+            let links = live.compactMap(Library.shared.bookmark).map { (url: $0.url, title: $0.title) }
+            page.append(Item(live.count == 1 ? String(localized: "Copy Link", comment: "Item in a pinned tab's context menu in the sidebar.")
+                                             : String(localized: "Copy \(live.count) Links", comment: "Menu item for several picked live folder pages: copies their addresses without tracking parameters, each on a line of its own."),
+                            symbol: Symbol.copyLink) { controller.copyLinks(links) })
         }
         var organize: [NSMenuItem] = []
         if !rows.isEmpty, !isPrivate {
@@ -156,10 +181,10 @@ enum SidebarMenus {
             })
         }
         // Pinned pages are shared by every window: a private one doesn't take them away.
-        if !pins.isEmpty, !isPrivate {
-            organize.append(Item(pins.count == 1 ? String(localized: "Unpin Tab", comment: "Menu item")
-                                 : String(localized: "Unpin \(pins.count) Tabs", comment: "Menu item for several picked pinned pages"), symbol: Symbol.unpin) {
-                controller.unpinMarked(pins)
+        if !realPins.isEmpty, !isPrivate {
+            organize.append(Item(realPins.count == 1 ? String(localized: "Unpin Tab", comment: "Menu item")
+                                 : String(localized: "Unpin \(realPins.count) Tabs", comment: "Menu item for several picked pinned pages"), symbol: Symbol.unpin) {
+                controller.unpinMarked(realPins)
             })
         }
         if !isPrivate, favoritesCount > 0 {
@@ -167,13 +192,13 @@ enum SidebarMenus {
                 controller.favoriteMarked(items)
             })
         }
-        if !isPrivate {
+        if !isPrivate, !movable.isEmpty {
             // A folder cannot go inside itself or a folder inside it, so neither is offered.
             let blocked = Set(folders + folders.flatMap { Library.shared.subfolderIDs(of: $0) })
-            organize += folderItems(new: String(localized: "Add \(count) to New Folder", comment: "Menu item for several picked sidebar rows"),
-                                    add: String(localized: "Add \(count) to Folder", comment: "Menu item for several picked sidebar rows"),
+            organize += folderItems(new: String(localized: "Add \(movable.count) to New Folder", comment: "Menu item for several picked sidebar rows"),
+                                    add: String(localized: "Add \(movable.count) to Folder", comment: "Menu item for several picked sidebar rows"),
                                     folders: Library.shared.folders(in: manager.currentSpaceID).filter { !blocked.contains($0.id) },
-                                    new: { controller.fileMarked(items, in: nil) }, into: { controller.fileMarked(items, in: $0.id) })
+                                    new: { controller.fileMarked(movable, in: nil) }, into: { controller.fileMarked(movable, in: $0.id) })
         }
         if !rows.isEmpty {
             // New tab group from the selection (#209), placed at the first tab.
@@ -192,7 +217,7 @@ enum SidebarMenus {
                 controller.movePickedSidebarSetToTabs(picked)
             })
         }
-        if Library.shared.yourSpaces.count > 1, !(isPrivate && !pins.isEmpty) {
+        if Library.shared.yourSpaces.count > 1, !picked.isEmpty, !(isPrivate && !realPins.isEmpty) {
             organize.append(Submenu(String(localized: "Move \(picked.count) to Space", comment: "Menu item for several picked sidebar rows"), symbol: Symbol.moveTo,
                                     spaceItems(excluding: manager.currentSpaceID) { controller.movePickedSidebarSet(picked, to: $0.id) }))
         }
@@ -222,7 +247,7 @@ enum SidebarMenus {
                 controller.deleteCardsWithUndo(deleteCards, title: title)
             })
         }
-        return menu([page, organize, close])
+        return menu([reading, page, organize, close])
     }
 
     /// "Suspend Page", or for several, how many (#342).

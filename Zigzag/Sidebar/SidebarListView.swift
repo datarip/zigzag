@@ -1452,10 +1452,18 @@ final class SidebarListView: NSView {
 
     /// The group row a drop lights. A tab dropped on a group row's middle is `.onto`; a pinned page's drop there is
     /// the gap at the group's end, which joins the group too, so it lights the row as another window's line does.
+    /// A page in a gap between the group's tabs, above its first, or below its last keeps the line: it lands where
+    /// the line shows, not as the group's last tab.
     private func groupTarget(of drop: SidebarDrop?, dragging item: SidebarItem?) -> UUID? {
         if case .onto(.tabGroup(let id))? = drop?.place { return id }
-        if case .bookmark? = item { return drop?.group }
-        return nil
+        guard case .bookmark? = item, let drop, case .gap(.tabGroup(let id)?, _, _) = drop.place,
+              let manager else { return nil }
+        let space = shownSpaceID ?? manager.currentSpaceID
+        let tabs = manager.tabs(in: space)
+        guard let last = manager.tabs(inGroup: id).last,
+              let end = tabs.firstIndex(where: { $0 === last }).map({ $0 + 1 }),
+              drop.index == end else { return nil }
+        return id
     }
 
     /// The folder a drop lands in, from a folder row's middle or the parent at its gap, and every folder above it.
@@ -4723,15 +4731,17 @@ final class SidebarListView: NSView {
         // own to cross from.
         if section == .tabs, drag.originSpace != space {
             // A plain tab still goes where a tab on the dot goes: the top. A run keeps the line's place so every
-            // parent and the source order land together. A group row's middle is the group's end, the same as its
-            // insertion line, so the run joins last.
+            // parent and the source order land together.
             let plainTab: Bool = if picked.count == 1, case .tab(let id) = picked[0],
                                     let tab = manager.tab(with: id) {
                 manager.nestedTabs(under: tab).isEmpty
             } else {
                 false
             }
-            let groupEnd: Int? = drag.groupTarget.flatMap { group in
+            // A tab let go on the group row goes last. Any other drop keeps the line's own index, which already names
+            // the gap above the first tab, between the tabs, or below the last.
+            let groupRow: UUID? = if case .onto(.tabGroup(let id))? = tabDrop?.place { id } else { nil }
+            let groupEnd: Int? = groupRow.flatMap { group in
                 guard let last = manager.tabs(inGroup: group).last else { return nil }
                 return manager.tabs(in: space).firstIndex { $0 === last }.map { $0 + 1 }
             }

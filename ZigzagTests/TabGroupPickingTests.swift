@@ -830,7 +830,7 @@ struct TabGroupCrossWindowTests {
         list.layoutSubtreeIfNeeded()
         let page = live.pages[0]
         let groupFrame = try #require(rows(list)["group:Reading"])
-        let point = win.convertPoint(toScreen: list.convert(NSPoint(x: groupFrame.midX, y: groupFrame.midY), to: nil))
+        let point = win.convertPoint(toScreen: NSPoint(x: groupFrame.midX, y: win.frame.height - groupFrame.midY))
 
         let finger = TouchCarry()
         TouchCarry.starting = finger

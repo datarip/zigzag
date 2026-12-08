@@ -625,6 +625,36 @@
   Test: TabGroupCrossWindowTests.aNestedRunDroppedOnAnOpenGroupFromAnotherWindowLandsInside
   Test: TabGroupCrossWindowTests.aNestedRunDroppedOnAGroupsInsertionLineFromAnotherWindowLandsInside
 - The group that takes it → it keeps its open or closed state, and one ⌘Z puts the run back and leaves the group as it was.
+- Drag a live folder page or any pinned page onto a tab group's row middle or the short line at its right edge → it becomes the group's last tab. This holds for an open or a closed group, in the same space, by another space's dot or a space swipe, or from another window. The group keeps its open or closed state. One ⌘Z puts the page back in its feed or its Pins and leaves the group as it was. A group of the same shape takes the same drop in every space, Personal and Other included. A page let go below the group stays outside it.
+  Test: TabGroupCrossWindowTests.aLivePageDroppedOnAnOpenGroupsMiddleLandsInside
+  Test: TabGroupCrossWindowTests.aLivePageDroppedOnAClosedGroupsMiddleLandsInside
+  Test: TabGroupCrossWindowTests.aPinnedPageDroppedOnAGroupsMiddleLandsInside
+  Test: TabGroupCrossWindowTests.aLivePageFromAnotherWindowLandsInsideTheGroup
+  Test: TabGroupCrossWindowTests.undoAfterALivePageLandsInAGroupRestoresTheFeedAndTheGroup
+  Test: TabGroupCrossWindowTests.aLivePageDroppedBelowTheGroupStaysOutside
+  Test: TabGroupCrossWindowTests.aPlainTabOnAGroupsMiddleStillLandsInside
+  Test: TabGroupCrossWindowTests.aLivePageOnAGroupsInsertionLineStillLandsInside
+  Test: TabGroupCrossWindowTests.aGroupMiddleDropWorksTheSameInEverySpace
+  Test: TabGroupCrossWindowTests.aLivePageDroppedOnAGroupsMiddleWorksInPersonalAndOther
+  Test: TabGroupCrossWindowTests.aPrivateWindowRefusesALivePageIntoAGroup
+  Test: SidebarCardDragTests.aLivePageDroppedOnAGroupByTheDotLandsInside
+  Test: SidebarCardDragTests.aLivePageDroppedOnAGroupByTheSwipeLandsInside
+  Test: LiveFoldersTests.aLivePageDroppedOnAGroupsMiddleKeepsTheFoldersCopy
+- Drag a live folder page into an open group's tabs → above the group's first tab it lands first, between two of its tabs it joins them there, and below its last tab it joins last. A step right below a member nests the new tab under that member, and a page let go left of the group's step below it stays outside the group. The new tab is a regular tab at the line and the live page stays in its feed. One ⌘Z removes the new tab and leaves the feed page. The same four places land the same in the same window, in another window, after a space dot and after a space swipe. Personal and Other agree for a group of the same shape. A pinned page uses the same gap path and still drops the same way.
+  Test: SidebarCardDragTests.aLivePageDroppedAboveAGroupsFirstTabLandsFirst
+  Test: SidebarCardDragTests.aLivePageDroppedBetweenAGroupsTabsJoinsItThere
+  Test: SidebarCardDragTests.aLivePageDroppedBelowAGroupsLastTabJoinsItLast
+  Test: SidebarCardDragTests.aLivePageDroppedBelowAGroupsLastTabPastAStepNestsUnderIt
+  Test: SidebarCardDragTests.aLivePageDroppedAboveAGroupLandsTheSameInPersonalAndOther
+  Test: SidebarCardDragTests.aLivePageDroppedBetweenAGroupsTabsLandsTheSameInPersonalAndOther
+  Test: SidebarCardDragTests.aLivePageDroppedOnAGroupByTheDotLandsAtTheSameGap
+  Test: SidebarCardDragTests.aLivePageDroppedOnAGroupByASwipeLandsAtTheSameGap
+  Test: SidebarCardDragTests.aPickedSetOfLivePagesDroppedByTheDotLandsAtTheSameGap
+  Test: SidebarCardDragTests.aLivePageDroppedOnAGroupKeepsItsFeedPage
+  Test: SidebarCardDragTests.undoAfterALivePageJoinsAGroupRemovesTheTabAndKeepsTheFeed
+  Test: SidebarCardDragTests.aPinnedPageUsesTheSameGapPathAsALivePage
+  Test: SidebarCardDragTests.aLivePageDroppedOutsideTheGroupStaysOutside
+  Test: SidebarCardDragTests.aLivePageDroppedIntoAnotherWindowsGroupGapLandsAtTheSameGap
 
 ## Touch
 - Touch and hold a row → its menu opens where the finger is, the same one a right-click opens.

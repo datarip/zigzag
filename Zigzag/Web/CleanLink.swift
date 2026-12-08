@@ -61,6 +61,36 @@ enum CleanLink {
         }
     }
 
+    /// Several links at once: each clean address on a line of its own, and the titles linked, one a line, as rich
+    /// text. One link is written as it always was.
+    static func write(_ links: [(url: URL, title: String?)], to pasteboard: NSPasteboard = .general) {
+        guard links.count > 1 else {
+            if let link = links.first { write(link.url, title: link.title, to: pasteboard) }
+            return
+        }
+        let cleaned = links.map { clean($0.url) }
+        pasteboard.clearContents()
+        pasteboard.setString(cleaned.map(\.absoluteString).joined(separator: "\n"), forType: .string)
+        // A title for each address, or none where the page has no name of its own.
+        let titles = zip(cleaned, links).map { link, page -> String? in
+            let title = page.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return title.isEmpty || title == link.absoluteString ? nil : title
+        }
+        guard titles.contains(where: { $0 != nil }) else { return }
+        let html = zip(cleaned, titles).map { link, title in
+            title.map { Self.html(link.absoluteString, title: $0) } ?? escaped(link.absoluteString)
+        }.joined(separator: "<br>")
+        pasteboard.setString(html, forType: .html)
+        let rich = NSMutableAttributedString()
+        for (i, (link, title)) in zip(cleaned, titles).enumerated() {
+            if i > 0 { rich.append(NSAttributedString(string: "\n")) }
+            rich.append(NSAttributedString(string: title ?? link.absoluteString, attributes: [.link: link]))
+        }
+        if let rtf = try? rich.data(from: NSRange(location: 0, length: rich.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]) {
+            pasteboard.setData(rtf, forType: .rtf)
+        }
+    }
+
     /// Markdown link with the clean address.
     static func markdown(_ url: URL, title: String) -> String { "[\(title)](\(clean(url).absoluteString))" }
 

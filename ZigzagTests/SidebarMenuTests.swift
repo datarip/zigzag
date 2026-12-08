@@ -1467,6 +1467,81 @@ struct SidebarRowMenuTests {
         }
     }
 
+    /// Picked live folder pages read, copy and favorite together, and never offer unpinning, filing or moving.
+    @Test func aPickedLiveFolderPagesOfferReadCopyAndFavoritesButNoPinActions() throws {
+        try inWindow(["A"]) { controller, _, space in
+            let (_, pages) = try livePages(["One", "Two"], in: space)
+            let all = titles(SidebarMenus.markedMenu(for: pages.map(SidebarItem.bookmark), controller: controller))
+            #expect(all.contains("Mark as Read"))
+            #expect(all.contains("Copy 2 Links"))
+            #expect(all.contains("Add 2 to Favorites"))
+            for title in ["Unpin Tab", "Unpin 2 Tabs", SidebarMenus.removePinsTitle(2), "Move to Tabs", "Add 2 to New Folder", "Add 2 to Folder"] {
+                #expect(!all.contains(title), "\(title)")
+            }
+            #expect(!all.contains { $0.hasSuffix("to Space") })
+        }
+    }
+
+    /// Mark as Read, or Unread, acts on the picked live pages that need it and leaves the rows picked.
+    @Test func aPickedLiveFolderPageReadActionUpdatesTheDot() throws {
+        try inWindow(["A"]) { controller, _, space in
+            let (_, pages) = try livePages(["One", "Two"], in: space)
+            controller.sidebar.list.reload(animated: false)
+            controller.sidebar.list.mark(pins: pages)
+            #expect(controller.sidebar.list.marked.count == 2)
+            let menu = SidebarMenus.markedMenu(for: pages.map(SidebarItem.bookmark), controller: controller)
+            try run(menu.items.first { $0.title == "Mark as Read" })
+            #expect(pages.allSatisfy { !LiveFolders.shared.isUnread(bookmark: $0) })
+            // Both read: Mark as Unread, and Mark as Read is gone.
+            let read = titles(SidebarMenus.markedMenu(for: pages.map(SidebarItem.bookmark), controller: controller))
+            #expect(read.contains("Mark as Unread") && !read.contains("Mark as Read"))
+            // One unread again: each item acts only on the pages that need it.
+            LiveFolders.shared.setRead(bookmark: pages[1], false)
+            let mixed = SidebarMenus.markedMenu(for: pages.map(SidebarItem.bookmark), controller: controller)
+            #expect(titles(mixed).contains("Mark as Read") && titles(mixed).contains("Mark as Unread"))
+            try run(mixed.items.first { $0.title == "Mark as Read" })
+            #expect(pages.allSatisfy { !LiveFolders.shared.isUnread(bookmark: $0) })
+            #expect(controller.sidebar.list.marked.count == 2)
+        }
+    }
+
+    /// A live page and a normal pinned page picked together: only the pin counts for Unpin and Remove, only the pin
+    /// is filed or moved, and the live page stays in its feed.
+    @Test func aMixedLiveAndPinnedPickCountsOnlyRealPins() throws {
+        try inWindow(["A"]) { controller, _, space in
+            let pin = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/menu/pin")!, title: "Pin", to: space))
+            let (folder, pages) = try livePages(["One"], in: space)
+            let picked: [SidebarItem] = [.bookmark(pin.id), .bookmark(pages[0])]
+            let all = titles(SidebarMenus.markedMenu(for: picked, controller: controller))
+            #expect(all.contains("Unpin Tab"))
+            #expect(all.contains(SidebarMenus.removePinsTitle(1)))
+            #expect(all.contains("Mark as Read"))
+            #expect(all.contains("Copy Link"))
+            #expect(all.contains("Add 2 to Favorites"))
+            #expect(all.contains("Add 1 to Folder"))
+            #expect(all.contains("Move 1 to Space"))
+            for title in ["Unpin 2 Tabs", SidebarMenus.removePinsTitle(2), "Add 1 to New Folder", "Add 2 to New Folder", "Move 2 to Space"] {
+                #expect(!all.contains(title), "\(title)")
+            }
+            // Remove takes only the pin; the live page stays in its feed.
+            let menu = SidebarMenus.markedMenu(for: picked, controller: controller)
+            try run(menu.items.first { $0.title == SidebarMenus.removePinsTitle(1) })
+            #expect(Library.shared.bookmark(pin.id) == nil)
+            #expect(Library.shared.bookmark(pages[0]) != nil)
+            #expect(Library.shared.folder(folder.id)?.bookmarkIDs == pages)
+        }
+    }
+
+    /// One live folder page's own menu is the one it always had.
+    @Test func aSingleLiveFolderPageMenuIsUnchanged() throws {
+        try inWindow(["A"]) { controller, _, space in
+            let (_, pages) = try livePages(["One"], in: space)
+            let page = try #require(Library.shared.bookmark(pages[0]))
+            #expect(titles(SidebarMenus.bookmarkMenu(for: page, controller: controller))
+                    == ["Mark as Read", "-", "Copy Link", "Add to Favorites", "-", "Open in Split View"])
+        }
+    }
+
     /// A live folder's menu opens with when it was last updated, or Updating… while it fetches, and Refresh Now
     /// fetches it.
     @Test func aLiveFoldersMenuSaysWhenItWasUpdated() async throws {
