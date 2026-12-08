@@ -97,18 +97,26 @@ nonisolated struct PinnedLine {
 }
 
 /// The rows a multi-row selection carries, and the order they land in. A picked folder carries every page and folder
-/// inside it, so none of them is also picked: the folder moves them with it, once.
+/// inside it, and a picked tab group its tabs, so none of them is also picked: the row moves them with it, once.
 nonisolated enum PickedRows {
-    /// The picked rows, in list order, without the rows a picked folder already carries.
-    static func normalized(_ picked: [SidebarItem], folders: [BookmarkFolder]) -> [SidebarItem] {
+    /// The picked rows, in list order, without the rows a picked folder or tab group already carries. `groups`: each
+    /// picked group's tab ids, as the sidebar shows it.
+    static func normalized(_ picked: [SidebarItem], folders: [BookmarkFolder],
+                           groups: [UUID: Set<UUID>] = [:]) -> [SidebarItem] {
         let pickedFolders = picked.compactMap { item -> UUID? in
             if case .folder(let id) = item { id } else { nil }
         }
-        guard !pickedFolders.isEmpty else { return picked }
+        let pickedGroups = picked.compactMap { item -> UUID? in
+            if case .tabGroup(let id) = item { id } else { nil }
+        }
+        guard !pickedFolders.isEmpty || !pickedGroups.isEmpty else { return picked }
         var inside: Set<SidebarItem> = []
         for id in pickedFolders {
             inside.formUnion(folders.descendants(of: id).map(SidebarItem.folder))
             inside.formUnion(folders.pages(in: id).map(SidebarItem.bookmark))
+        }
+        for id in pickedGroups {
+            inside.formUnion((groups[id] ?? []).map(SidebarItem.tab))
         }
         return picked.filter { !inside.contains($0) }
     }
