@@ -536,6 +536,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         cardPickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self, event.window === self.window, MenuPanel.current == nil else { return event }
             if event.type == .keyDown {
+                let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+                // ⌘⌫ deletes the picked cards. The grids never take the keyboard, so the window sees it here.
+                if SidebarListView.isDeleteKey(event.keyCode), mods == .command, self.hasCardPicks, !event.isARepeat,
+                   !(self.window?.firstResponder is NSText) {
+                    self.deletePickedCards()
+                    return nil
+                }
                 guard event.keyCode == 53, self.hasCardPicks || !self.sidebar.list.marked.isEmpty else { return event }
                 self.clearCardPick()
                 self.sidebar.list.clearMarks()
@@ -728,6 +735,22 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     var hasCardPicks: Bool { !cardPick.ids.isEmpty }
     private var cardPickMonitor: Any?
 
+    /// One card a removal takes: a favorite card, a pinned card or a folder, by its first page or its id. A split and
+    /// a folder count once. A tab row or a tab group is one card too: Delete closes it rather than taking anything out.
+    struct RemovalCard: Equatable {
+        let id: UUID
+        let isFavorite: Bool
+        var isFolder = false
+        /// A live folder: Delete takes its feed pages and the folder itself, where a plain folder keeps them.
+        var isLiveFolder = false
+        /// A regular tab row: Delete closes it as ⌘W does, both pages of a split.
+        var isTab = false
+        /// A tab group row: Delete closes every tab in the group, as Close Group does.
+        var isTabGroup = false
+
+        var isTabKind: Bool { isTab || isTabGroup }
+    }
+
     /// Whether a click keeps the card picks: the two card grids and a row already in the pick do. A click on an
     /// unmarked row, the empty sidebar, the page or another window lets them go.
     func keepsCardPicks(forClickAt windowPoint: NSPoint) -> Bool {
@@ -848,16 +871,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// selection's click order never reaches a landing.
     func sidebarOrdered(_ items: [SidebarItem]) -> [SidebarItem] {
         sidebar.list.sidebarOrdered(items)
-    }
-
-    /// The favorites in a picked set, one id per card, in sidebar order. A split favorite counts once.
-    func pickedFavoriteIDs(in items: [SidebarItem]) -> [UUID] {
-        var ids: [UUID] = []
-        for case .bookmark(let id) in items where Library.shared.isFavorite(id) {
-            let card = Library.shared.favoriteSplits.first { $0.contains(id) }?.ids.first ?? id
-            if !ids.contains(card) { ids.append(card) }
-        }
-        return ids
     }
 
     /// The cards a grid is carrying, then the picked rows: the primary card first in its grid's order, then the list
@@ -983,6 +996,98 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         var items = rows
         for card in cardPick.ids.map(SidebarItem.bookmark) where !items.contains(card) { items.append(card) }
         return sidebarOrdered(items)
+    }
+
+    /// The favorites in a picked set, one id per card, in sidebar order. A split favorite counts once.
+    func pickedFavoriteIDs(in items: [SidebarItem]) -> [UUID] {
+        var ids: [UUID] = []
+        for case .bookmark(let id) in items where Library.shared.isFavorite(id) {
+            let card = Library.shared.favoriteSplits.first { $0.contains(id) }?.ids.first ?? id
+            if !ids.contains(card) { ids.append(card) }
+        }
+        return ids
+    }
+
+    /// The pinned pages in a picked set, one id per tile or row, in sidebar order. A pinned split counts once, and a
+    /// live folder's page stays in its feed.
+    func pickedPinnedIDs(in items: [SidebarItem]) -> [UUID] {
+        var ids: [UUID] = []
+        for case .bookmark(let id) in items {
+            guard !Library.shared.isFavorite(id), !Library.shared.isLivePage(id),
+                  Library.shared.spaceID(ofBookmark: id) != nil else { continue }
+            let card = Library.shared.pinnedSplit(containing: id)?.ids.first ?? id
+            if !ids.contains(card) { ids.append(card) }
+        }
+        return ids
+    }
+
+    /// The cards a removal takes from a picked set, in picked order, one per card: a split favorite or a pinned split
+    /// or group counts once, and a live folder's page is never a card.
+    func pickedRemovalCards(in items: [SidebarItem]) -> [RemovalCard] {
+        var cards: [RemovalCard] = []
+        var favorites: Set<UUID> = [], pins: Set<UUID> = []
+        for case .bookmark(let id) in items {
+            if Library.shared.isFavorite(id) {
+                let card = Library.shared.favoriteSplits.first { $0.contains(id) }?.ids.first ?? id
+                if favorites.insert(card).inserted { cards.append(RemovalCard(id: card, isFavorite: true)) }
+            } else if !Library.shared.isLivePage(id), Library.shared.spaceID(ofBookmark: id) != nil {
+                let card = Library.shared.pinnedSplit(containing: id)?.ids.first
+                    ?? Library.shared.pinnedGroup(containing: id)?.bookmarkIDs.first ?? id
+                if pins.insert(card).inserted { cards.append(RemovalCard(id: card, isFavorite: false)) }
+            }
+        }
+        return cards
+    }
+
+    /// The cards Delete takes from a picked set, in picked order. A split favorite or pinned split counts once, a page
+    /// inside a pinned group folder stays its own card so Delete takes just that page, and a folder counts once with
+    /// everything inside it, including a live folder with its feed. A live page is never a card of its own. A regular
+    /// tab row counts once, both pages of a split with it, and a tab group counts once with every tab in it. A private
+    /// window keeps its own tabs and leaves every shared card, folder and live folder alone.
+    func pickedDeleteCards(in items: [SidebarItem]) -> [RemovalCard] {
+        var cards: [RemovalCard] = []
+        var favorites: Set<UUID> = [], pins: Set<UUID> = [], folders: Set<UUID> = []
+        let isPrivate = tabManager.isPrivate
+        // A picked group carries its own tabs, so one of them picked too is the same row.
+        let groupIDs = Set(items.compactMap { item -> UUID? in
+            guard case .tabGroup(let id) = item, tabManager.group(id) != nil else { return nil }
+            return id
+        })
+        let tabsInGroups = Set(groupIDs.flatMap { tabManager.tabs(inGroup: $0).map(\.id) })
+        // A picked folder carries its pages: one of them picked too is the same card, counted once.
+        let folderIDs = items.compactMap { item -> UUID? in
+            guard case .folder(let id) = item, Library.shared.folder(id) != nil else { return nil }
+            return id
+        }
+        let pagesInFolders = Set(folderIDs.flatMap { Library.shared.allBookmarkIDs(inFolder: $0) })
+        for item in items {
+            switch item {
+            case .bookmark(let id):
+                guard !isPrivate else { continue }
+                if pagesInFolders.contains(id) { continue }
+                if Library.shared.isFavorite(id) {
+                    let card = Library.shared.favoriteSplits.first { $0.contains(id) }?.ids.first ?? id
+                    if favorites.insert(card).inserted { cards.append(RemovalCard(id: card, isFavorite: true)) }
+                } else if !Library.shared.isLivePage(id), Library.shared.spaceID(ofBookmark: id) != nil {
+                    let card = Library.shared.pinnedSplit(containing: id)?.ids.first ?? id
+                    if pins.insert(card).inserted { cards.append(RemovalCard(id: card, isFavorite: false)) }
+                }
+            case .folder(let id):
+                guard !isPrivate, let folder = Library.shared.folder(id), folders.insert(id).inserted else { continue }
+                cards.append(RemovalCard(id: id, isFavorite: false, isFolder: true, isLiveFolder: folder.live != nil))
+            case .tab(let id):
+                guard !tabsInGroups.contains(id), let tab = tabManager.tab(with: id), tab.bookmarkID == nil,
+                      !cards.contains(where: { $0.isTab && $0.id == id }) else { continue }
+                cards.append(RemovalCard(id: id, isFavorite: false, isTab: true))
+            case .tabGroup(let id):
+                guard tabManager.group(id) != nil,
+                      !cards.contains(where: { $0.isTabGroup && $0.id == id }) else { continue }
+                cards.append(RemovalCard(id: id, isFavorite: false, isTabGroup: true))
+            default:
+                continue
+            }
+        }
+        return cards
     }
 
     /// A right-clicked picked set to another space: every card, row, folder and group, one profile question and one
@@ -7169,9 +7274,11 @@ extension BrowserWindowController {
         }
     }
 
-    /// Its pages unload, the one you're on last; it stays pinned.
+    /// Its pages unload, the one you're on last; it stays pinned. A pinned group unloads every page in it.
     private func unloadPinnedTile(_ id: UUID) {
-        let ids = Library.shared.pinnedSplit(containing: id)?.ids ?? [id]
+        let ids = Library.shared.pinnedSplit(containing: id)?.ids
+            ?? Library.shared.pinnedGroup(containing: id)?.bookmarkIDs
+            ?? [id]
         let selected = tabManager.selectedTab
         let pages = ids.compactMap(tabManager.bookmarkTab(for:)).sorted { $1 === selected && $0 !== selected }
         for page in pages { listClose(page) }

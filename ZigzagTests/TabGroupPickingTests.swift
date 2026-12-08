@@ -682,6 +682,491 @@ struct TabGroupCrossWindowTests {
         }
     }
 
+    /// A live folder's pages, newest first, in this space.
+    private func makeLiveFolder(in space: UUID, titles: [String]) throws -> (folder: BookmarkFolder, pages: [Bookmark]) {
+        let folder = try #require(Library.shared.addLiveFolder(named: "Feed", source: .feed(URL(string: "https://example.com/feed")!),
+                                                              limit: 25, namedByFeed: false, in: space))
+        let items = titles.enumerated().map { index, title in
+            LiveItem(key: "p\(index)", url: URL(string: "https://example.com/live/\(index)")!, title: title, bookmarkID: UUID())
+        }
+        Library.shared.setLiveItems(items, ofFolder: folder.id)
+        let pages = Library.shared.allBookmarkIDs(inFolder: folder.id).compactMap { Library.shared.bookmark($0) }
+        return (folder, pages)
+    }
+
+    /// The live folder's page titles, newest first.
+    private func liveTitles(_ folder: UUID) -> [String] {
+        Library.shared.allBookmarkIDs(inFolder: folder).compactMap { Library.shared.bookmark($0)?.title }
+    }
+
+    /// Draws the spaces and the list, for the window on `space`.
+    private func show(_ controller: BrowserWindowController) {
+        controller.sidebar.reloadSpaces(current: controller.tabManager.currentSpaceID)
+        controller.sidebar.list.reload(animated: false)
+        controller.sidebar.layoutSubtreeIfNeeded()
+    }
+
+    /// Picks up a row and switches the window to `space` by its dot, as the spring does. The caller moves the finger
+    /// to the drop point and lets go.
+    private func pickUpAndSwitch(_ title: String, to space: UUID,
+                                 in controller: BrowserWindowController) throws -> TouchCarry {
+        let dot = try #require(controller.sidebar.dot(for: space))
+        let point = dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil)
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        #expect(controller.sidebar.list.debugBeginDrag(title))
+        finger.move(to: point)
+        controller.listSwitchSpaceDuringDrag(space)
+        #expect(controller.tabManager.currentSpaceID == space, "the dot switches before the release")
+        show(controller)
+        controller.sidebar.list.refreshDuringDrag()
+        return finger
+    }
+
+    /// Moves a finger to a screen point: the finger's moves are in window points.
+    private func move(_ finger: TouchCarry, to screen: NSPoint, in window: NSWindow) {
+        finger.move(to: window.convertPoint(fromScreen: screen))
+    }
+
+    /// Drags a row to a screen point, moving the finger in the window's own points.
+    private func dragScreen(_ list: SidebarListView, _ row: String, to screen: NSPoint) -> Bool {
+        guard let window = list.window else { return false }
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        guard list.debugBeginDrag(row) else { return false }
+        let point = window.convertPoint(fromScreen: screen)
+        finger.move(to: point)
+        finger.release(at: point)
+        return true
+    }
+
+    /// One undo takes the whole drop back: the group's members and open state as they were, the space's tab list as
+    /// it was, and the live feed as it was.
+    private func expectOneUndoRestores(_ controller: BrowserWindowController, _ manager: TabManager,
+                                       group: UUID, groupBefore: [String], tabsBefore: [UUID],
+                                       open: Bool, feed: UUID, feedBefore: [UUID]) {
+        controller.sidebarUndo.undo()
+        #expect(manager.tabs(inGroup: group).map(\.displayTitle) == groupBefore,
+                "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
+        #expect(manager.tabs(in: manager.currentSpaceID).map(\.id) == tabsBefore)
+        #expect(manager.group(group)?.isOpen == open)
+        #expect(Library.shared.allBookmarkIDs(inFolder: feed) == feedBefore)
+    }
+
+    /// A live folder page dropped on an open group's row middle becomes its last tab, and the group stays open.
+    @Test func aLivePageDroppedOnAnOpenGroupsMiddleLandsInside() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let group = try #require(makeTitledGroup(manager, in: space, name: "Reading"))
+            manager.setGroupOpen(group, true)
+            let groupBefore = manager.tabs(inGroup: group).map(\.displayTitle)
+            let tabsBefore = manager.tabs(in: space).map(\.id)
+            let live = try makeLiveFolder(in: space, titles: ["L1", "L2"])
+            let feedBefore = Library.shared.allBookmarkIDs(inFolder: live.folder.id)
+            let controller = window(manager, x: 0)
+            defer { controller.window?.close() }
+            let list = controller.sidebar.list
+            list.reload(animated: false)
+            list.layoutSubtreeIfNeeded()
+            let page = live.pages[0]
+
+            #expect(drag(list, "pin:\(page.title)", to: middle("group:Reading", in: list, window: try #require(controller.window))))
+            #expect(manager.tabs(inGroup: group).map(\.displayTitle) == groupBefore + [page.title],
+                    "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
+            #expect(manager.group(group)?.isOpen == true)
+            #expect(manager.tabs(in: space).map(\.displayTitle) == ["One", "Two", page.title, "Three"])
+
+            expectOneUndoRestores(controller, manager, group: group, groupBefore: groupBefore, tabsBefore: tabsBefore,
+                                  open: true, feed: live.folder.id, feedBefore: feedBefore)
+        }
+    }
+
+    /// A live folder page dropped on a closed group's row middle joins it and the group stays closed.
+    @Test func aLivePageDroppedOnAClosedGroupsMiddleLandsInside() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let group = try #require(makeTitledGroup(manager, in: space, name: "Reading"))
+            let groupBefore = manager.tabs(inGroup: group).map(\.displayTitle)
+            let tabsBefore = manager.tabs(in: space).map(\.id)
+            let live = try makeLiveFolder(in: space, titles: ["L1", "L2"])
+            let feedBefore = Library.shared.allBookmarkIDs(inFolder: live.folder.id)
+            let controller = window(manager, x: 0)
+            defer { controller.window?.close() }
+            let list = controller.sidebar.list
+            list.reload(animated: false)
+            list.layoutSubtreeIfNeeded()
+            let page = live.pages[0]
+
+            #expect(drag(list, "pin:\(page.title)", to: middle("group:Reading", in: list, window: try #require(controller.window))))
+            #expect(manager.tabs(inGroup: group).map(\.displayTitle) == groupBefore + [page.title],
+                    "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
+            #expect(manager.group(group)?.isOpen == false, "the closed group stays closed")
+            #expect(manager.tabs(in: space).map(\.displayTitle) == ["One", "Two", page.title, "Three"])
+
+            expectOneUndoRestores(controller, manager, group: group, groupBefore: groupBefore, tabsBefore: tabsBefore,
+                                  open: false, feed: live.folder.id, feedBefore: feedBefore)
+        }
+    }
+
+    /// A live page carried to a group's row middle in its own window lights the group, as another window's does.
+    @Test func aLivePageOverAGroupsMiddleLightsTheGroupInTheSameWindow() async throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let group = try #require(makeTitledGroup(manager, in: space, name: "Reading"))
+        manager.setGroupOpen(group, true)
+        let live = try makeLiveFolder(in: space, titles: ["L1", "L2"])
+        let controller = window(manager, x: 0)
+        defer { controller.window?.close() }
+        let list = controller.sidebar.list
+        let win = try #require(controller.window)
+        list.reload(animated: false)
+        list.layoutSubtreeIfNeeded()
+        let page = live.pages[0]
+        let groupFrame = try #require(rows(list)["group:Reading"])
+        let point = win.convertPoint(toScreen: list.convert(NSPoint(x: groupFrame.midX, y: groupFrame.midY), to: nil))
+
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        defer { finger.cancel() }
+        #expect(list.debugBeginDrag("pin:\(page.title)"))
+        // The test holds still to let the row light; no edge autoscroll may move the rows under it meanwhile.
+        finger.autoscrolls = nil
+        finger.move(to: point)
+        try await Task.sleep(for: .milliseconds(200))
+        let groupRow = try #require(list.groupRow(group) as? FolderRowView)
+        #expect(groupRow.isDropTarget, "the group row lights as the drop target")
+        // The landing itself is the other same-window group tests'; here the row lighting is the point.
+        finger.cancel()
+    }
+
+    /// Any pinned page dropped on a group's row middle becomes its last tab.
+    @Test func aPinnedPageDroppedOnAGroupsMiddleLandsInside() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let group = try #require(makeTitledGroup(manager, in: space, name: "Reading"))
+            let groupBefore = manager.tabs(inGroup: group).map(\.displayTitle)
+            let tabsBefore = manager.tabs(in: space).map(\.id)
+            let page = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/pin")!,
+                                                              title: "Pin", to: space))
+            let controller = window(manager, x: 0)
+            defer { controller.window?.close() }
+            let list = controller.sidebar.list
+            list.reload(animated: false)
+            list.layoutSubtreeIfNeeded()
+
+            #expect(drag(list, "pin:Pin", to: middle("group:Reading", in: list, window: try #require(controller.window))))
+            #expect(manager.tabs(inGroup: group).map(\.displayTitle) == groupBefore + ["Pin"],
+                    "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
+            #expect(manager.group(group)?.isOpen == false)
+
+            controller.sidebarUndo.undo()
+            #expect(manager.tabs(inGroup: group).map(\.displayTitle) == groupBefore)
+            #expect(manager.tabs(in: space).map(\.id) == tabsBefore)
+            #expect(manager.group(group)?.isOpen == false)
+            #expect(Library.shared.bookmark(page.id) != nil, "the page is pinned again")
+            #expect(Library.shared.spaceID(ofBookmark: page.id) == space)
+        }
+    }
+
+    /// A live folder page carried from another window onto a group's row middle lands inside it.
+    @Test func aLivePageFromAnotherWindowLandsInsideTheGroup() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Live page window target").id
+            let sourceManager = TabManager(spaceID: personal)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let live = try makeLiveFolder(in: personal, titles: ["L1", "L2"])
+            let feedBefore = Library.shared.allBookmarkIDs(inFolder: live.folder.id)
+            let group = try #require(makeTitledGroup(targetManager, in: other, name: "Reading"))
+            let groupBefore = targetManager.tabs(inGroup: group).map(\.displayTitle)
+            let tabsBefore = targetManager.tabs(in: other).map(\.id)
+            let source = window(sourceManager, x: 0)
+            let target = window(targetManager, x: 950)
+            defer { source.window?.close(); target.window?.close() }
+            let page = live.pages[0]
+
+            #expect(drag(source.sidebar.list, "pin:\(page.title)",
+                         to: middle("group:Reading", in: target.sidebar.list, window: try #require(target.window))))
+            #expect(targetManager.tabs(inGroup: group).map(\.displayTitle) == groupBefore + [page.title],
+                    "actual \(targetManager.tabs(inGroup: group).map(\.displayTitle))")
+            #expect(targetManager.group(group)?.isOpen == false)
+            #expect(sourceManager.tabs(in: personal).isEmpty, "the page never was a tab in its own window")
+
+            target.sidebarUndo.undo()
+            #expect(targetManager.tabs(inGroup: group).map(\.displayTitle) == groupBefore)
+            #expect(targetManager.tabs(in: other).map(\.id) == tabsBefore)
+            #expect(targetManager.group(group)?.isOpen == false)
+            #expect(Library.shared.allBookmarkIDs(inFolder: live.folder.id) == feedBefore)
+        }
+    }
+
+    /// One undo after the page lands in the group puts it back in the feed and leaves the group as it was.
+    @Test func undoAfterALivePageLandsInAGroupRestoresTheFeedAndTheGroup() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let group = try #require(makeTitledGroup(manager, in: space, name: "Reading"))
+            let groupBefore = manager.tabs(inGroup: group).map(\.displayTitle)
+            let tabsBefore = manager.tabs(in: space).map(\.id)
+            let live = try makeLiveFolder(in: space, titles: ["L1", "L2", "L3"])
+            let feedBefore = Library.shared.allBookmarkIDs(inFolder: live.folder.id)
+            let controller = window(manager, x: 0)
+            defer { controller.window?.close() }
+            let list = controller.sidebar.list
+            list.reload(animated: false)
+            list.layoutSubtreeIfNeeded()
+            let page = live.pages[1]
+            // The page is open, so the open copy is the one that comes down into the group.
+            manager.openBookmark(page)
+            list.reload(animated: false)
+            list.layoutSubtreeIfNeeded()
+
+            #expect(drag(list, "pin:\(page.title)", to: middle("group:Reading", in: list, window: try #require(controller.window))))
+            #expect(manager.tabs(inGroup: group).map(\.displayTitle) == groupBefore + [page.title])
+            #expect(manager.group(group)?.isOpen == false)
+            #expect(liveTitles(live.folder.id) == ["L1", "L2", "L3"], "the feed keeps its copy")
+
+            expectOneUndoRestores(controller, manager, group: group, groupBefore: groupBefore, tabsBefore: tabsBefore,
+                                  open: false, feed: live.folder.id, feedBefore: feedBefore)
+            #expect(Library.shared.bookmark(page.id) != nil, "the undo puts the same page back in the feed")
+        }
+    }
+
+    /// A live page let go just below a closed group stays outside it, as a regular tab after the group.
+    @Test func aLivePageDroppedBelowTheGroupStaysOutside() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let group = try #require(makeTitledGroup(manager, in: space, name: "Reading"))
+            let groupBefore = manager.tabs(inGroup: group).map(\.displayTitle)
+            let tabsBefore = manager.tabs(in: space).map(\.id)
+            let live = try makeLiveFolder(in: space, titles: ["L1", "L2"])
+            let feedBefore = Library.shared.allBookmarkIDs(inFolder: live.folder.id)
+            let controller = window(manager, x: 0)
+            defer { controller.window?.close() }
+            let list = controller.sidebar.list
+            list.reload(animated: false)
+            list.layoutSubtreeIfNeeded()
+            let page = live.pages[0]
+            let window = try #require(controller.window)
+            let frame = try #require(rows(list)["group:Reading"])
+            // Just below the closed group's row, at its left edge: the gap after the group, not set in.
+            let point = window.convertPoint(toScreen: NSPoint(x: frame.minX + 4,
+                                                             y: window.frame.height - (frame.maxY + 3)))
+
+            #expect(drag(list, "pin:\(page.title)", to: point))
+            let landed = try #require(manager.tabs(in: space).first { $0.displayTitle == page.title })
+            #expect(landed.groupID == nil, "the page stays outside the group")
+            #expect(manager.tabs(inGroup: group).map(\.displayTitle) == groupBefore)
+            #expect(manager.group(group)?.isOpen == false)
+            #expect(manager.tabs(in: space).map(\.displayTitle) == ["One", "Two", page.title, "Three"])
+
+            expectOneUndoRestores(controller, manager, group: group, groupBefore: groupBefore, tabsBefore: tabsBefore,
+                                  open: false, feed: live.folder.id, feedBefore: feedBefore)
+        }
+    }
+
+    /// A plain tab on a group's row middle still joins the group as its last tab.
+    @Test func aPlainTabOnAGroupsMiddleStillLandsInside() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let group = try #require(makeTitledGroup(manager, in: space, name: "Reading"))
+            let groupBefore = manager.tabs(inGroup: group).map(\.displayTitle)
+            let tabsBefore = manager.tabs(in: space).map(\.id)
+            let extra = try #require(manager.newTab(url: URL(string: "https://example.com/four")!,
+                                                   spaceID: space, select: false))
+            manager.move(extra, to: manager.tabs(in: space).count)
+            let controller = window(manager, x: 0)
+            defer { controller.window?.close() }
+            let list = controller.sidebar.list
+            list.reload(animated: false)
+            list.layoutSubtreeIfNeeded()
+
+            #expect(drag(list, "tab:\(extra.displayTitle)", to: middle("group:Reading", in: list, window: try #require(controller.window))))
+            #expect(manager.tabs(inGroup: group).map(\.displayTitle) == groupBefore + [extra.displayTitle],
+                    "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
+            #expect(manager.group(group)?.isOpen == false)
+
+            controller.sidebarUndo.undo()
+            #expect(manager.tabs(inGroup: group).map(\.displayTitle) == groupBefore)
+            #expect(manager.tabs(in: space).map(\.id) == tabsBefore + [extra.id])
+            #expect(manager.group(group)?.isOpen == false)
+        }
+    }
+
+    /// A live page on a group's insertion line, set in to the group's step, still lands inside as its last tab.
+    @Test func aLivePageOnAGroupsInsertionLineStillLandsInside() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let group = try #require(makeTitledGroup(manager, in: space, name: "Reading"))
+            manager.setGroupOpen(group, true)
+            let groupBefore = manager.tabs(inGroup: group).map(\.displayTitle)
+            let tabsBefore = manager.tabs(in: space).map(\.id)
+            let live = try makeLiveFolder(in: space, titles: ["L1", "L2"])
+            let feedBefore = Library.shared.allBookmarkIDs(inFolder: live.folder.id)
+            let controller = window(manager, x: 0)
+            defer { controller.window?.close() }
+            let list = controller.sidebar.list
+            list.reload(animated: false)
+            list.layoutSubtreeIfNeeded()
+            let page = live.pages[0]
+            // Below the group's last shown tab, moved one step in from where the page was picked up: the short line
+            // at the group's tab level. The page is picked up at its row's middle, so the pointer carries that start.
+            let frames = rows(list)
+            let pin = try #require(frames["pin:\(page.title)"])
+            let last = try #require(frames["tab:Two"])
+            let point = try #require(controller.window).convertPoint(
+                toScreen: NSPoint(x: pin.midX + SidebarListView.indent(depth: 1) + 2,
+                                  y: try #require(controller.window).frame.height - (last.maxY + 2)))
+
+            #expect(drag(list, "pin:\(page.title)", to: point))
+            #expect(manager.tabs(inGroup: group).map(\.displayTitle) == groupBefore + [page.title],
+                    "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
+            #expect(manager.group(group)?.isOpen == true)
+
+            expectOneUndoRestores(controller, manager, group: group, groupBefore: groupBefore, tabsBefore: tabsBefore,
+                                  open: true, feed: live.folder.id, feedBefore: feedBefore)
+        }
+    }
+
+    /// The same group shape in two spaces takes a live page the same way.
+    @Test func aGroupMiddleDropWorksTheSameInEverySpace() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Same shape other").id
+            let personalManager = TabManager(spaceID: personal)
+            let otherManager = TabManager(spaceID: other)
+            defer { personalManager.invalidate(); otherManager.invalidate() }
+            let personalGroup = try #require(makeTitledGroup(personalManager, in: personal, name: "Reading"))
+            personalManager.setGroupOpen(personalGroup, true)
+            let otherGroup = try #require(makeTitledGroup(otherManager, in: other, name: "Reading"))
+            otherManager.setGroupOpen(otherGroup, true)
+            let personalLive = try makeLiveFolder(in: personal, titles: ["L1", "L2"])
+            let otherLive = try makeLiveFolder(in: other, titles: ["L1", "L2"])
+            let personalBefore = personalManager.tabs(in: personal).map(\.id)
+            let otherBefore = otherManager.tabs(in: other).map(\.id)
+            let personalFeed = Library.shared.allBookmarkIDs(inFolder: personalLive.folder.id)
+            let otherFeed = Library.shared.allBookmarkIDs(inFolder: otherLive.folder.id)
+            let personalWindow = window(personalManager, x: 0)
+            let otherWindow = window(otherManager, x: 950)
+            defer { personalWindow.window?.close(); otherWindow.window?.close() }
+
+            #expect(dragScreen(personalWindow.sidebar.list, "pin:L1",
+                               to: middle("group:Reading", in: personalWindow.sidebar.list,
+                                          window: try #require(personalWindow.window))))
+            let personalInside = personalManager.tabs(inGroup: personalGroup).map(\.displayTitle)
+            let personalTabs = personalManager.tabs(in: personal).map(\.displayTitle)
+            #expect(personalInside == ["One", "Two", "L1"], "actual \(personalInside)")
+            #expect(personalManager.group(personalGroup)?.isOpen == true)
+            #expect(personalTabs == ["One", "Two", "L1", "Three"])
+            expectOneUndoRestores(personalWindow, personalManager, group: personalGroup,
+                                  groupBefore: ["One", "Two"], tabsBefore: personalBefore, open: true,
+                                  feed: personalLive.folder.id, feedBefore: personalFeed)
+
+            #expect(dragScreen(otherWindow.sidebar.list, "pin:L1",
+                               to: middle("group:Reading", in: otherWindow.sidebar.list,
+                                          window: try #require(otherWindow.window))))
+            let otherInside = otherManager.tabs(inGroup: otherGroup).map(\.displayTitle)
+            let otherTabs = otherManager.tabs(in: other).map(\.displayTitle)
+            #expect(otherInside == personalInside, "Personal \(personalInside) vs Other \(otherInside)")
+            #expect(otherManager.group(otherGroup)?.isOpen == true)
+            #expect(otherTabs == personalTabs, "Personal \(personalTabs) vs Other \(otherTabs)")
+            expectOneUndoRestores(otherWindow, otherManager, group: otherGroup,
+                                  groupBefore: ["One", "Two"], tabsBefore: otherBefore, open: true,
+                                  feed: otherLive.folder.id, feedBefore: otherFeed)
+        }
+    }
+
+    /// A live page crosses from Personal to Other and back to Personal by the dot, and lands inside in both directions.
+    @Test func aLivePageDroppedOnAGroupsMiddleWorksInPersonalAndOther() throws {
+        try withLibrary {
+            let personal = Library.shared.spaces[0].id
+            let other = Library.shared.addSpace(name: "Live page other").id
+            // Personal page into Other's group.
+            let toOtherManager = TabManager(spaceID: personal)
+            defer { toOtherManager.invalidate() }
+            let otherGroup = try #require(makeTitledGroup(toOtherManager, in: other, name: "Reading"))
+            let otherBefore = toOtherManager.tabs(in: other).map(\.id)
+            let toOtherLive = try makeLiveFolder(in: personal, titles: ["L1", "L2"])
+            let toOtherFeed = Library.shared.allBookmarkIDs(inFolder: toOtherLive.folder.id)
+            let toOtherWindow = window(toOtherManager, x: 0)
+            defer { toOtherWindow.window?.close() }
+            show(toOtherWindow)
+            var finger = try pickUpAndSwitch("pin:L1", to: other, in: toOtherWindow)
+            var point = middle("group:Reading", in: toOtherWindow.sidebar.list, window: try #require(toOtherWindow.window))
+            var win = try #require(toOtherWindow.window)
+            move(finger, to: point, in: win)
+            finger.release(at: win.convertPoint(fromScreen: point))
+            let otherInside = toOtherManager.tabs(inGroup: otherGroup).map(\.displayTitle)
+            #expect(otherInside == ["One", "Two", "L1"], "actual \(otherInside)")
+            #expect(toOtherManager.group(otherGroup)?.isOpen == false)
+            expectOneUndoRestores(toOtherWindow, toOtherManager, group: otherGroup,
+                                  groupBefore: ["One", "Two"], tabsBefore: otherBefore, open: false,
+                                  feed: toOtherLive.folder.id, feedBefore: toOtherFeed)
+
+            // Other's page into Personal's group.
+            let toPersonalManager = TabManager(spaceID: other)
+            defer { toPersonalManager.invalidate() }
+            let personalGroup = try #require(makeTitledGroup(toPersonalManager, in: personal, name: "Reading"))
+            let personalBefore = toPersonalManager.tabs(in: personal).map(\.id)
+            let toPersonalLive = try makeLiveFolder(in: other, titles: ["L1", "L2"])
+            let toPersonalFeed = Library.shared.allBookmarkIDs(inFolder: toPersonalLive.folder.id)
+            let toPersonalWindow = window(toPersonalManager, x: 950)
+            defer { toPersonalWindow.window?.close() }
+            show(toPersonalWindow)
+            finger = try pickUpAndSwitch("pin:L1", to: personal, in: toPersonalWindow)
+            point = middle("group:Reading", in: toPersonalWindow.sidebar.list, window: try #require(toPersonalWindow.window))
+            win = try #require(toPersonalWindow.window)
+            move(finger, to: point, in: win)
+            finger.release(at: win.convertPoint(fromScreen: point))
+            let personalInside = toPersonalManager.tabs(inGroup: personalGroup).map(\.displayTitle)
+            #expect(personalInside == otherInside, "Personal \(personalInside) vs Other \(otherInside)")
+            #expect(toPersonalManager.group(personalGroup)?.isOpen == false)
+            expectOneUndoRestores(toPersonalWindow, toPersonalManager, group: personalGroup,
+                                  groupBefore: ["One", "Two"], tabsBefore: personalBefore, open: false,
+                                  feed: toPersonalLive.folder.id, feedBefore: toPersonalFeed)
+        }
+    }
+
+    /// A private window refuses a live page carried into its group.
+    @Test func aPrivateWindowRefusesALivePageIntoAGroup() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let sourceManager = TabManager(spaceID: space)
+            let privateManager = TabManager(spaceID: space, isPrivate: true)
+            defer { sourceManager.invalidate(); privateManager.invalidate() }
+            let live = try makeLiveFolder(in: space, titles: ["L1", "L2"])
+            let group = try #require(makeTitledGroup(privateManager, in: space, name: "Reading"))
+            let groupBefore = privateManager.tabs(inGroup: group).map(\.displayTitle)
+            let source = window(sourceManager, x: 0)
+            let target = window(privateManager, x: 950)
+            defer { source.window?.close(); target.window?.close() }
+            let page = live.pages[0]
+
+            _ = drag(source.sidebar.list, "pin:\(page.title)",
+                     to: middle("group:Reading", in: target.sidebar.list, window: try #require(target.window)))
+            #expect(privateManager.tabs(inGroup: group).map(\.displayTitle) == groupBefore)
+            #expect(privateManager.group(group)?.isOpen == false)
+            #expect(Library.shared.bookmark(page.id) != nil, "the page stays in the feed")
+        }
+    }
+
     /// A pinned page from another profile dropped on Favorites asks before it leaves its space.
     @Test func aPinnedPageFavoritedAcrossProfilesAsksBeforeItMoves() throws {
         try withLibrary {

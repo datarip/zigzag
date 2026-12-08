@@ -45,6 +45,11 @@
   Test: ArcFolderTests.expandAndCollapseAllReachEveryLevel
 - Collapse All Folders / Expand All Folders in a space's menu → all of that space's folders at once.
   Test: FolderBulkTests.aSpacesFoldersFoldAtOnceWithTheMenuOfferingOnlyWhatChanges
+- Delete Folder on a pinned folder → the folder, its pages and every folder inside it go at any depth, in one ⌘Z. Undo puts the folder back in its place, open or shut as it was, with its contents. A live folder's page stays in its feed.
+  Test: PinnedGroupTests.deletingAPinnedFolderRemovesItAndItsContents
+  Test: PinnedGroupTests.undoAfterDeletingAFolderRestoresItsPlaceAndContents
+  Test: SidebarDeleteKeyTests.commandDeleteDeletesAPickedFolder
+  Test: SidebarRowMenuTests.theFolderDeleteTitleSaysHowMany
 - A shut folder → it still shows the page you're on and its pages opened since it was shut that are still open, never the ones open when you shut it.
   Test: ShutFolderRowsTests.thePageYouAreOnStillShows
   Test: ShutFolderRowsTests.aPageOpenedSinceItWasShutShows
@@ -123,15 +128,58 @@
   Test: CardSetDragTests.aSingleFavouriteCardToAnotherProfilesSpaceAsksOnce
   Test: CardSetDragTests.rightClickMoveToSpaceTakesTheMixedPickedSet
 - Remove from Favorites → the page goes to the first regular tab. If it was pinned before, it goes back to its old pinned place, as a tile when tiles are on and as a row when they are off. One ⌘Z puts the favorite back.
-  No test yet.
-- Favorites and pinned tiles show at most three cards in a row. A fourth starts a new row.
-  Test: FavoriteColumnTests.aFourthCardStartsANewRow
+  Test: SidebarRowMenuTests.removingOneFavoriteKeepsTheSingularTitle
+- Remove from Favorites on a picked favorite → every picked favorite goes, in one ⌘Z. One keeps Remove from Favorites. Several say Remove N Favorites. Each page goes back to its old pinned place when it had one, else to the first regular tab, and a split favorite counts once. A pinned tile that isn't picked stays where it is.
+  Test: SidebarRowMenuTests.removingPickedFavoritesUsesThePluralTitle
+  Test: SidebarRowMenuTests.aFavoriteMenuRemovesOnlyPickedFavoritesNotPinnedTiles
+  Test: FavoriteRemovalTests.removingTwoPickedFavoritesRemovesBothInOneUndo
+  Test: FavoriteRemovalTests.undoRestoresEachPickedFavoriteToItsOldPlace
+- Remove n Cards on a mixed pick of favorites and pinned pages → every card goes in picked order, in one ⌘Z. Each favorite goes where Remove from Favorites puts it, and each pinned page returns as a tab at the first regular tab's place. A split counts once, a live folder's page stays in its feed, and a private window offers no removal. A pick of one kind keeps Remove N Favorites or Remove N Pinned Pages.
+  Test: SidebarRowMenuTests.aMixedPickMenuSaysRemoveCards
+  Test: SidebarRowMenuTests.aFavoritesOnlyPickStillSaysRemoveFavorites
+  Test: SidebarRowMenuTests.aPinsOnlyPickStillSaysRemovePinnedPages
+  Test: FavoriteRemovalTests.aMixedPickRemovesEveryCardInPickedOrder
+  Test: FavoriteRemovalTests.aMixedRemovalReturnsEachPageAsATab
+  Test: PinnedGroupTests.undoAfterAMixedRemovalRestoresBothGrids
+  Test: SidebarRowMenuTests.aLiveFolderPageInAMixedPickStaysInItsFeed
+  Test: SidebarRowMenuTests.aPrivateWindowOffersNoMixedRemoval
+- Delete Favorite on a favorite card → the card and its open page go, and no tab takes their place. One ⌘Z brings the card and the page back, and ⇧⌘Z deletes them again. Several picked favorites say Delete N Favorites.
+  Test: SidebarRowMenuTests.deletingAFavoriteCardLeavesNoTab
+  Test: SidebarRowMenuTests.theDeleteTitlesSayHowMany
+  Test: FavoriteRemovalTests.undoAfterDeletingAFavoriteRestoresIt
+  Test: FavoriteRemovalTests.redoAfterUndoingADeleteDeletesItAgain
+  Test: FavoriteRemovalTests.deletingACardClosesItsOpenPage
+- Delete on a mixed pick of favorites, pinned pages, folders, live folders and tabs → every card goes and every tab closes in one ⌘Z. The menu says Delete N Cards when only cards of favorites and pinned pages are picked. With a folder or a live folder among them it says Delete n items. With a tab or a tab group joining any other kind it says Delete n items too. A tab group row counts once and closes every tab in it. Tabs alone say Delete n Tabs; a group or a picked nested run makes it Delete n items, with each top row counting once. A live folder counts once with its feed, and its page is never a card of its own.
+  Test: SidebarRowMenuTests.theDeleteTitlesSayHowMany
+  Test: SidebarRowMenuTests.theDeleteTitleCountsTabs
+  Test: SidebarRowMenuTests.theDeleteTitleSaysDeleteItemsWhenATabJoinsCards
+  Test: SidebarRowMenuTests.thePickedCountIncludesTabs
+  Test: SidebarRowMenuTests.aGroupAndANestedRunDeleteAsThreeItems
+  Test: SidebarRowMenuTests.aMixedDeleteMenuSaysDeleteItems
+  Test: SidebarRowMenuTests.aMixedDeleteRemovesEveryKindInOneUndo
+  Test: SidebarRowMenuTests.aMixedDeleteCountsASplitOnce
+  Test: SidebarRowMenuTests.aMixedDeleteSkipsLiveFolderPages
+  Test: SidebarRowMenuTests.aMixedDeleteWithALiveFolderRemovesEveryKindInOneUndo
+  Test: SidebarRowMenuTests.aMixedDeleteWithALiveFolderCountsItOnce
+  Test: SidebarRowMenuTests.aPrivateWindowOffersNoLiveFolderDelete
+  Test: SidebarDeleteKeyTests.commandDeleteDeletesEveryPickedCard
+  Test: SidebarDeleteKeyTests.aMixedDeleteOfTabsAndCardsUsesOneUndo
+  Test: SidebarDeleteKeyTests.undoAfterAMixedTabAndCardDeleteRestoresEveryTabAndCard
+  Test: TabGroupsTests.commandDeleteClosesAPickedTabGroupOnce
 - A favorite card holds one page. A split favorited from tabs becomes one card per page, never one card with two pages.
   Test: PinnedGroupTests.aFavoriteGroupOfFourIsFourCards
 
 ## Pinned tabs
 - ⌘W on a pinned tab → it unloads and stays pinned.
   Test: EverydayFlowsTests.aClosedPinnedTabStaysWhereItShows
+- Unload on a picked tile, row, favorite or live folder page → every open page unloads and every card stays; a live folder's page stays in its feed. A pinned split or group unloads every page, from its menu and a tile's ×. The menu says Unload Page or Unload n Pages.
+  Test: PinnedGroupTests.aPinnedSplitTilesMenuUnloadsBothPages
+  Test: PinnedGroupTests.aPinnedGroupUnloadsEveryOpenPage
+  Test: SidebarDeleteKeyTests.aPinnedSplitTilesXUnloadsBothPagesAndKeepsThePin
+  Test: SidebarRowMenuTests.aMixedPickUnloadsFavoritesPinsTilesRowsAndLivePages
+  Test: SidebarRowMenuTests.anUnloadPickKeepsEveryCardAndItsFeed
+  Test: SidebarRowMenuTests.theUnloadTitleCountsEveryPage
+  Test: SidebarRowMenuTests.aPickWithNoOpenPageOffersNoUnload
 - A pinned tab, pinned tile or favorite whose page is loaded → a pinned row sits on a soft fill and a favorite's tile is a step brighter than a closed one, neither with an edge, plain on any space's color by day and at night, a step stronger under the pointer and quieter than the tab you're on; not loaded, it sits flat with no mark on its icon, in the sidebar, the floating sidebar and the sidebar from the screen edge. Icons and names are at full strength either way.
   Test: PinnedGroupTests.onlyALoadedPinsRowHasTheOpenCard
   Test: FavoriteTileStateTests.aTileHasTheOpenCardOnlyWhileItsPageIsLoaded
@@ -140,7 +188,19 @@
 - The × on a pinned tab that wandered off → it says Back to Pinned Page and goes back; a middle-click still unloads.
   No test yet.
 - Unpin Tab → it goes back among the tabs, at the top; Remove Pinned Page → it's gone and its page closes, with Undo on the toast.
-  No test yet.
+  Test: SidebarRowMenuTests.removingOnePinnedTileKeepsTheSingularTitle
+- Remove Pinned Page on a picked tile or row → every picked pinned page goes, in one ⌘Z. One keeps Remove Pinned Page. Several say Remove N Pinned Pages. A pinned split counts once, and a picked favorite stays where it is.
+- Remove Pinned Page on a picked tile or row → every picked pinned page goes back among the tabs in picked order, at the first regular tab's place, in one ⌘Z. One keeps Remove Pinned Page. Several say Remove N Pinned Pages. A pinned split counts once and comes back as the same split. A pinned page in a folder comes back as a tab and the folder stays. A live folder's page stays in its feed. A favorite that isn't picked stays where it is. Remove n Cards takes a mixed pick of favorites and pinned pages as one set.
+  Test: SidebarRowMenuTests.removingPickedPinnedTilesUsesThePluralTitle
+  Test: SidebarRowMenuTests.aPinnedTileMenuRemovesOnlyPickedPinnedTilesNotFavorites
+  Test: FavoriteRemovalTests.removingTwoPickedPinnedTilesRemovesBothInOneUndo
+  Test: FavoriteRemovalTests.undoRestoresEachPinnedPageToItsOldPlace
+- Delete Pinned Page on a pinned tile or row → the card and its open page go, and no tab takes their place. One ⌘Z brings the card and the page back, and ⇧⌘Z deletes them again. Several say Delete N Pinned Pages. A page inside a pinned group folder goes on its own and the folder stays. A live folder's page stays in its feed.
+  Test: SidebarRowMenuTests.deletingAPinnedTileLeavesNoTab
+  Test: PinnedGroupTests.deletingAPinnedRowLeavesNoTab
+  Test: SidebarRowMenuTests.theDeleteTitlesSayHowMany
+  Test: SidebarRowMenuTests.deletingSkipsALiveFolderPage
+  Test: SidebarDeleteKeyTests.commandDeleteDeletesASinglePickedCard
 - Unpin a page of a pinned group → the whole group comes back as a group of tabs.
   Test: PinnedGroupTests.pinningAGroupOfTabsKeepsItWholeAsOneFolder
 - The pinned section folded with the chevron by the space's name → only the pinned pages that are open and the page you're on show, each under the folders on its way; one asleep or not loaded since Zigzag reopened doesn't.
@@ -163,6 +223,11 @@
   Test: SidebarRowMenuTests.aPrivateWindowNeitherFavoritesNorRenamesYourPins
 - Pinned pages and folders in a private window → no filing, moving or folder edits in their menus, and dragging them changes nothing.
   Test: SidebarRowMenuTests.aPrivateWindowLeavesYourPinsWhereTheyAre
+- Favorites, pinned tiles and folders in a private window → no Remove from Favorites, Remove N Favorites, Remove Pinned Page, Remove N Pinned Pages, Remove n Cards, Delete Favorite, Delete Pinned Page, Delete n Cards, Delete Folder or Delete n items. Its own picked tabs still close with ⌘⌫, and no shared card, folder or live folder changes.
+  Test: SidebarRowMenuTests.aPrivateWindowStillOffersNoRemoval
+  Test: SidebarRowMenuTests.aPrivateWindowOffersNoMixedRemoval
+  Test: SidebarRowMenuTests.aPrivateWindowOffersNoDelete
+  Test: SidebarDeleteKeyTests.aPrivateWindowDeletesOnlyItsOwnTabs
 
 ## Live folders
 - New Live Folder… in the sidebar's +, its empty space, a space's menu or a folder's menu → a sheet for a feed or site address, or a GitHub list and username; the folder is named after the feed unless you name it.
@@ -187,8 +252,15 @@
   Test: SidebarRowMenuTests.aLiveFoldersMenuReadsRefreshesEditsAndDeletes
 - Dragging a page out of a live folder → it's pinned where it's dropped, and the folder keeps its own; nothing can be dropped into one.
   Test: LiveFoldersTests.itsPagesAreItsFeedsAlone
-- Delete Live Folder → the folder and its pages go; ⌘Z brings them back.
+  Test: LiveFoldersTests.aLivePageDroppedOnAGroupsMiddleKeepsTheFoldersCopy
+- Delete Live Folder, or ⌘⌫ on a picked live folder → the folder and its feed pages go; ⌘Z brings them back. Several picked live folders say Delete n Live Folders and go in one ⌘Z. A live folder in a mixed pick says Delete n items and counts once. A live folder's page picked alone is never deleted: it stays in its feed. A private window offers no live folder delete.
   Test: SidebarRowMenuTests.aLiveFoldersMenuReadsRefreshesEditsAndDeletes
+  Test: SidebarRowMenuTests.theLiveFolderDeleteTitlesSayHowMany
+  Test: SidebarRowMenuTests.undoAfterDeletingALiveFolderRestoresItAndItsFeed
+  Test: SidebarRowMenuTests.deleteNeverDeletesALiveFolderPageOnItsOwn
+  Test: SidebarRowMenuTests.aPrivateWindowOffersNoLiveFolderDelete
+  Test: SidebarDeleteKeyTests.commandDeleteDeletesALiveFolderAndItsFeedPages
+  Test: SidebarDeleteKeyTests.commandDeleteDeletesSeveralLiveFoldersInOneUndo
 - A GitHub list → open pull requests, issues or review requests in public repositories for that username; when GitHub asks to wait, it waits.
   Test: LiveFoldersTests.gitHubListsComeFromItsSearchAndWaitWhenAsked
 - A live folder's menu → first a line that can't be clicked saying when it last fetched, like Updated 5 Minutes Ago, or Updating… while it fetches; the last good time stays after a failure and is kept on disk.

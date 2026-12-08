@@ -132,6 +132,8 @@ enum SidebarMenus {
     static func markedMenu(for items: [SidebarItem], controller: BrowserWindowController) -> NSMenu {
         let manager = controller.tabManager
         let rows = controller.markedTabRows(items)
+        // Close and ⌘W close a picked group's tabs too, although the group row keeps them out of the pick.
+        let closeTabs = controller.markedCloseTabs(items)
         let pins = controller.markedPinRows(items)
         let folders = controller.markedFolderRows(items)
         let picked = controller.pickedSidebarItems(with: items)
@@ -195,22 +197,29 @@ enum SidebarMenus {
         }
         // What goes, last, as in a single row's menu.
         var close: [NSMenuItem] = []
-        let pages = controller.markedPinPages(pins).compactMap(manager.bookmarkTab(for:))
-        if !pages.isEmpty {
-            close.append(Item(pages.count == 1 ? String(localized: "Unload Page", comment: "Menu item")
-                              : String(localized: "Unload \(pages.count) Pages", comment: "Menu item for several picked pinned pages"), symbol: Symbol.close) {
-                controller.closeManyWithUndo(pages)
-            })
+        // One set for the whole pick: favourites, pinned tiles and rows, a split's or group's every page, and a live
+        // folder's page. A split or group counts every open page.
+        let unload = controller.pickedUnloadPages(controller.pickedSidebarItems(with: items))
+        if !unload.isEmpty {
+            close.append(Item(unloadTitle(unload.count), symbol: Symbol.close) { controller.closeManyWithUndo(unload) })
         }
-        if !rows.isEmpty {
-            // ⌘W closes the picked rows too, so the item shows it.
-            close.append(withShortcut(Item(rows.count == 1 ? String(localized: "Close Tab", comment: "Menu item")
-                              : String(localized: "Close \(rows.count) Tabs", comment: "Menu item for several picked tabs"), symbol: Symbol.close) {
-                controller.closeManyWithUndoToast(controller.markedTabs(items))
+        if !closeTabs.isEmpty {
+            // ⌘W closes the picked rows too, so the item shows it. A picked group counts every tab it closes.
+            close.append(withShortcut(Item(closeTabs.count == 1 ? String(localized: "Close Tab", comment: "Menu item")
+                              : String(localized: "Close \(closeTabs.count) Tabs", comment: "Menu item for several picked tabs"), symbol: Symbol.close) {
+                controller.closeManyWithUndoToast(closeTabs)
             }, of: #selector(BrowserWindowController.closeTab(_:))))
         }
-        if !pins.isEmpty, !isPrivate {
-            close.append(Item(Self.removePinsTitle(pins.count), symbol: Symbol.remove) { controller.removePinnedWithUndo(pins) })
+        let removalCards = controller.pickedRemovalCards(in: picked)
+        let deleteCards = controller.pickedDeleteCards(in: picked)
+        if !removalCards.isEmpty, !isPrivate {
+            close.append(Item(removalTitle(for: removalCards), symbol: Symbol.remove) { removePicked(removalCards, controller: controller) })
+        }
+        if !deleteCards.isEmpty {
+            let title = deleteTitle(for: deleteCards, nestedTabs: controller.pickedNestedTabCount(in: deleteCards))
+            close.append(Item(title, symbol: Symbol.remove, destructive: true) {
+                controller.deleteCardsWithUndo(deleteCards, title: title)
+            })
         }
         return menu([page, organize, close])
     }
@@ -219,6 +228,12 @@ enum SidebarMenus {
     static func suspendTitle(_ count: Int) -> String {
         count == 1 ? String(localized: "Suspend Page", comment: "Item in a tab's context menu in the sidebar: puts its page to sleep; it loads again when you click the tab.")
             : String(localized: "Suspend \(count) Pages", comment: "Menu item for several picked tabs: puts their pages to sleep; each loads again when you click it.")
+    }
+
+    /// "Unload Page" for one open page, or "Unload n Pages" for a picked split, group or mixed set.
+    static func unloadTitle(_ count: Int) -> String {
+        count == 1 ? String(localized: "Unload Page", comment: "Item in a pinned tab's context menu in the sidebar. Unloads the page; the pinned tab stays.")
+            : String(localized: "Unload \(count) Pages", comment: "Menu item for several picked cards and live pages: unloads their open pages; every card and feed page stays.")
     }
 
     static var changeIconTitle: String {
@@ -241,6 +256,104 @@ enum SidebarMenus {
     static func removePinsTitle(_ count: Int) -> String {
         count == 1 ? String(localized: "Remove Pinned Page", comment: "Menu item: takes a pinned page out of the sidebar")
             : String(localized: "Remove \(count) Pinned Pages", comment: "Menu item: takes several picked pinned pages out of the sidebar")
+    }
+
+    /// "Remove from Favorites" for one card, or for several, how many.
+    static func removeFavoritesTitle(_ count: Int) -> String {
+        count == 1 ? String(localized: "Remove from Favorites", comment: "Item in a favorite's context menu.")
+            : String(localized: "Remove \(count) Favorites", comment: "Menu item: takes several picked favorites out of Favorites")
+    }
+
+    /// "Remove Card" for a mixed pick's one card, or "Remove n Cards" for several.
+    static func removeCardsTitle(_ count: Int) -> String {
+        count == 1 ? String(localized: "Remove Card", comment: "Menu item: takes one picked card out of the sidebar.")
+            : String(localized: "Remove \(count) Cards", comment: "Menu item: takes several picked favorites and pinned pages out of the sidebar in one step.")
+    }
+
+    /// The removal title for a picked set: the one kind it holds keeps its own title, a mixed pick says Remove n Cards.
+    static func removalTitle(for cards: [BrowserWindowController.RemovalCard]) -> String {
+        let favorites = cards.filter(\.isFavorite).count
+        let pins = cards.count - favorites
+        if favorites > 0, pins > 0 { return removeCardsTitle(cards.count) }
+        return favorites > 0 ? removeFavoritesTitle(favorites) : removePinsTitle(pins)
+    }
+
+    /// "Delete Favorite" for one card, or for several, how many.
+    static func deleteFavoritesTitle(_ count: Int) -> String {
+        count == 1 ? String(localized: "Delete Favorite", comment: "Item in a favorite's context menu: takes the card out of the sidebar without opening it as a tab.")
+            : String(localized: "Delete \(count) Favorites", comment: "Menu item: takes several picked favorites out of the sidebar without opening them as tabs.")
+    }
+
+    /// "Delete Pinned Page" for one card, or for several, how many.
+    static func deletePinsTitle(_ count: Int) -> String {
+        count == 1 ? String(localized: "Delete Pinned Page", comment: "Item in a pinned page's context menu: takes the card out of the sidebar without opening it as a tab.")
+            : String(localized: "Delete \(count) Pinned Pages", comment: "Menu item: takes several picked pinned pages out of the sidebar without opening them as tabs.")
+    }
+
+    /// "Delete Folder" for one folder, or for several, how many.
+    static func deleteFoldersTitle(_ count: Int) -> String {
+        count == 1 ? String(localized: "Delete Folder", comment: "Item in a folder's context menu: takes the folder and everything inside it out of the sidebar.")
+            : String(localized: "Delete \(count) Folders", comment: "Menu item: takes several picked folders and everything inside them out of the sidebar.")
+    }
+
+    /// "Delete n items" for a mixed pick that includes a folder.
+    static func deleteItemsTitle(_ count: Int) -> String {
+        count == 1 ? String(localized: "Delete 1 item", comment: "Menu item: takes one picked card or folder out of the sidebar.")
+            : String(localized: "Delete \(count) items", comment: "Menu item: takes several picked favorites, pinned pages and folders out of the sidebar in one step.")
+    }
+
+    /// "Delete Live Folder" for one live folder, or for several, how many.
+    static func deleteLiveFoldersTitle(_ count: Int) -> String {
+        count == 1 ? String(localized: "Delete Live Folder", comment: "Item in a live folder's context menu: the folder and its pages go.")
+            : String(localized: "Delete \(count) Live Folders", comment: "Menu item: takes several picked live folders and their pages out of the sidebar.")
+    }
+
+    /// "Delete Tab" for one regular tab or tab group row, or for several, how many.
+    static func deleteTabsTitle(_ count: Int) -> String {
+        count == 1 ? String(localized: "Delete Tab", comment: "Item in a tab's context menu in the sidebar: closes the tab as Close Tab does, with one undo.")
+            : String(localized: "Delete \(count) Tabs", comment: "Menu item: closes several picked tabs and tab groups as Close Tab does, with one undo.")
+    }
+
+    /// "Delete Card" for a mixed pick's one card, or "Delete n Cards" for several.
+    static func deleteCardsTitle(_ count: Int) -> String {
+        count == 1 ? String(localized: "Delete Card", comment: "Menu item: takes one picked card out of the sidebar without opening it as a tab.")
+            : String(localized: "Delete \(count) Cards", comment: "Menu item: takes several picked favorites and pinned pages out of the sidebar without opening them as tabs.")
+    }
+
+    /// The Delete title for a picked set: one kind says which. A tab or group row among other kinds says Delete n items.
+    /// `nestedTabs` counts picked tabs that sit under another picked tab, so a nested run counts once at its top tab.
+    /// Tabs and groups alone say Delete n Tabs unless a group or a nested run is in the pick, then Delete n items.
+    static func deleteTitle(for cards: [BrowserWindowController.RemovalCard], nestedTabs: Int = 0) -> String {
+        let count = max(0, cards.count - nestedTabs)
+        let tabs = cards.filter(\.isTabKind).count
+        if tabs > 0 {
+            guard tabs == cards.count else { return deleteItemsTitle(count) }
+            guard count > 1 else { return deleteTabsTitle(1) }
+            if cards.contains(where: \.isTabGroup) || nestedTabs > 0 { return deleteItemsTitle(count) }
+            return deleteTabsTitle(count)
+        }
+        let live = cards.filter(\.isLiveFolder).count
+        let folders = cards.filter { $0.isFolder && !$0.isLiveFolder }.count
+        let favorites = cards.filter { !$0.isFolder && $0.isFavorite }.count
+        let pins = cards.count - live - folders - favorites
+        if live > 0 || folders > 0 {
+            if live == cards.count { return deleteLiveFoldersTitle(live) }
+            if folders == cards.count { return deleteFoldersTitle(folders) }
+            return deleteItemsTitle(count)
+        }
+        if favorites > 0, pins > 0 { return deleteCardsTitle(count) }
+        return favorites > 0 ? deleteFavoritesTitle(favorites) : deletePinsTitle(pins)
+    }
+
+    /// Removes a picked set: one kind keeps its own path, a mixed pick goes as one Remove n Cards.
+    private static func removePicked(_ cards: [BrowserWindowController.RemovalCard], controller: BrowserWindowController) {
+        if cards.allSatisfy({ !$0.isFavorite }) {
+            controller.removePinnedWithUndo(cards.map(\.id))
+        } else if cards.allSatisfy(\.isFavorite) {
+            controller.removeFavoritesWithUndo(cards.map(\.id))
+        } else {
+            controller.removeCardsWithUndo(cards)
+        }
     }
 
     /// A tab's menu, or one page's of a split row. What only this tab has comes first (its split, its sound), then the
@@ -367,6 +480,10 @@ enum SidebarMenus {
  controller.closeManyWithUndoToast(others) }, #selector(C.closeOtherTabs(_:))))
             }
         }
+        let deleteCards = controller.pickedDeleteCards(in: picked)
+        if !deleteCards.isEmpty {
+            close.append(Item(deleteTitle(for: deleteCards), symbol: Symbol.remove, destructive: true) { controller.deleteCardsWithUndo(deleteCards) })
+        }
         return menu([context, page, organize, view, edit, close])
     }
 
@@ -380,6 +497,10 @@ enum SidebarMenus {
         // Every page's menu shows the menu bar's keys, as a tab's does.
         func keyed(_ item: NSMenuItem, _ action: Selector) -> NSMenuItem { withShortcut(item, of: action) }
         if Library.shared.isLivePage(bookmark.id) { return livePageMenu(for: bookmark, controller: controller) }
+        // The whole pick this menu acts on: the pinned pages among it, one per tile or row.
+        let picked = controller.pickedSidebarItems(including: .bookmark(bookmark.id))
+        let removalCards = controller.pickedRemovalCards(in: picked)
+        let deleteCards = controller.pickedDeleteCards(in: picked)
 
         var context: [NSMenuItem] = []
         if let live, let url = live.url, manager.isAway(bookmark.id) {
@@ -444,7 +565,6 @@ enum SidebarMenus {
             if folder != nil {
                 organize.append(Item(String(localized: "Remove from Folder", comment: "Item in a pinned tab's context menu in the sidebar."), symbol: Symbol.removeFromFolder) { controller.listSetFolder(of: bookmark.id, to: nil) })
             }
-            let picked = controller.pickedSidebarItems(including: .bookmark(bookmark.id))
             if picked.count > 1 {
                 organize.append(Item(String(localized: "Move to Tabs", comment: "Item in a pinned tab's context menu in the sidebar. Turns the picked cards into plain tabs of the space you're in."), symbol: Symbol.toTabs) {
                     controller.movePickedSidebarSetToTabs(picked)
@@ -481,15 +601,16 @@ enum SidebarMenus {
         }
 
         var close: [NSMenuItem] = []
-        if let pinned {
-            let pages = pinned.ids.compactMap(manager.bookmarkTab(for:))
-            if !pages.isEmpty {
-                close.append(Item(String(localized: "Unload Pages", comment: "Item in a pinned tab's context menu in the sidebar. Unloads both pages of a pinned split view."), symbol: Symbol.close) { controller.closeManyWithUndo(pages) })
-            }
-        } else if let live {
-            close.append(Item(String(localized: "Unload Page", comment: "Item in a pinned tab's context menu in the sidebar. Unloads the page; the pinned tab stays."), symbol: Symbol.close) { controller.closeWithUndo(live, alone: true) })
+        let unload = controller.pickedUnloadPages(picked)
+        if !unload.isEmpty {
+            close.append(Item(unloadTitle(unload.count), symbol: Symbol.close) { controller.closeManyWithUndo(unload) })
         }
-        if !isPrivate { close.append(Item(removePinsTitle(1), symbol: Symbol.remove) { controller.removePinnedWithUndo([bookmark.id]) }) }
+        if !isPrivate, !removalCards.isEmpty {
+            close.append(Item(removalTitle(for: removalCards), symbol: Symbol.remove) { removePicked(removalCards, controller: controller) })
+        }
+        if !deleteCards.isEmpty {
+            close.append(Item(deleteTitle(for: deleteCards), symbol: Symbol.remove, destructive: true) { controller.deleteCardsWithUndo(deleteCards) })
+        }
         return menu([context, page, organize, view, edit, close])
     }
 
@@ -543,11 +664,21 @@ enum SidebarMenus {
             Item(changeIconTitle, symbol: Symbol.changeIcon) { controller.chooseFolderIcon(folder.id) },
         ]
         // The folder goes; what was in it stays pinned, where it was.
-        let close = [Item(String(localized: "Remove Folder", comment: "Item in a folder's context menu in the sidebar. The folder goes; its pinned tabs stay."), symbol: Symbol.remove) {
+        var close: [NSMenuItem] = []
+        // A pinned group's row stands for every page in it; a plain folder has no open pages of its own.
+        let unload = controller.pickedUnloadPages(picked)
+        if !unload.isEmpty {
+            close.append(Item(unloadTitle(unload.count), symbol: Symbol.close) { controller.tabManager.close(unload) })
+        }
+        // A private window opens, folds and unloads folders but leaves them as they are.
+        if controller.tabManager.isPrivate { return menu([open, view, close]) }
+        close.append(Item(String(localized: "Remove Folder", comment: "Item in a folder's context menu in the sidebar. The folder goes; its pinned tabs stay."), symbol: Symbol.remove) {
             controller.libraryChange(String(localized: "Remove Folder", comment: "Undo action name, shown in Edit › Undo.")) { Library.shared.removeFolder(folder.id) }
-        }]
-        // A private window opens and folds folders but leaves them as they are.
-        if controller.tabManager.isPrivate { return menu([open, view]) }
+        })
+        let deleteCards = controller.pickedDeleteCards(in: picked)
+        if !deleteCards.isEmpty {
+            close.append(Item(deleteTitle(for: deleteCards), symbol: Symbol.remove, destructive: true) { controller.deleteCardsWithUndo(deleteCards) })
+        }
         return menu([open, view, organize, edit, close])
     }
 
@@ -584,7 +715,12 @@ enum SidebarMenus {
                                     spaceItems(excluding: space) { controller.listMoveGroup(group.id, to: Int.max, in: $0.id) }))
         }
         let edit = [Item(String(localized: "Rename", comment: "Item in a group of tabs' context menu in the sidebar."), symbol: Symbol.edit) { controller.sidebar.list.renameGroup(group.id) }]
-        let close = [Item(String(localized: "Close Group", comment: "Item in a group of tabs' context menu in the sidebar: closes all its tabs, with Undo."), symbol: Symbol.close) { controller.closeGroupWithUndo(group.id) }]
+        let picked = controller.pickedSidebarItems(including: .tabGroup(group.id))
+        let deleteCards = controller.pickedDeleteCards(in: picked)
+        var close = [Item(String(localized: "Close Group", comment: "Item in a group of tabs' context menu in the sidebar: closes all its tabs, with Undo."), symbol: Symbol.close) { controller.closeGroupWithUndo(group.id) }]
+        if !deleteCards.isEmpty {
+            close.append(Item(deleteTitle(for: deleteCards), symbol: Symbol.remove, destructive: true) { controller.deleteCardsWithUndo(deleteCards) })
+        }
         return menu([view, organize, edit, close])
     }
 
@@ -626,6 +762,9 @@ enum SidebarMenus {
         // Favorites are shared by every window: a private one doesn't take them away. A picked set moves whole, in
         // grid order, as one undo.
         let picked = controller.pickedSidebarItems(including: .bookmark(favorite.id))
+        // A picked set removes as one: the favorites and pinned pages among it, in picked order.
+        let removalCards = controller.pickedRemovalCards(in: picked)
+        let deleteCards = controller.pickedDeleteCards(in: picked)
         var organize: [NSMenuItem] = []
         if !isPrivate {
             let moveToTabs = picked.count > 1
@@ -651,13 +790,16 @@ enum SidebarMenus {
         }
 
         var close: [NSMenuItem] = []
-        if let pair {
-            let pages = pair.ids.compactMap { manager.bookmarkTab(for: $0) }
-            if !pages.isEmpty { close.append(Item(String(localized: "Unload Pages", comment: "Item in a favorite's context menu. Unloads both pages of a split favorite."), symbol: Symbol.close) { controller.closeManyWithUndo(pages) }) }
-        } else if let live {
-            close.append(Item(String(localized: "Unload Page", comment: "Item in a favorite's context menu. Unloads the page; the favorite stays."), symbol: Symbol.close) { controller.closeWithUndo(live, alone: true) })
+        let unload = controller.pickedUnloadPages(picked)
+        if !unload.isEmpty {
+            close.append(Item(unloadTitle(unload.count), symbol: Symbol.close) { controller.closeManyWithUndo(unload) })
         }
-        if !isPrivate { close.append(Item(String(localized: "Remove from Favorites", comment: "Item in a favorite's context menu."), symbol: Symbol.remove) { controller.removeFavoriteWithUndo(favorite.id) }) }
+        if !isPrivate, !removalCards.isEmpty {
+            close.append(Item(removalTitle(for: removalCards), symbol: Symbol.remove) { removePicked(removalCards, controller: controller) })
+        }
+        if !deleteCards.isEmpty {
+            close.append(Item(deleteTitle(for: deleteCards), symbol: Symbol.remove, destructive: true) { controller.deleteCardsWithUndo(deleteCards) })
+        }
 
         return menu([context, page, organize, edit, close])
     }
@@ -949,6 +1091,43 @@ extension BrowserWindowController {
         markedTabRows(items).flatMap { tab in tabManager.panes(of: tab) }
     }
 
+    /// The tabs a picked set closes with ⌘W: the picked tab rows, both halves of a split, and every tab of a picked
+    /// tab group. A group's tabs stay out of the pick itself, because the row carries them, so they are added here.
+    func markedCloseTabs(_ items: [SidebarItem]) -> [Tab] {
+        var tabs: [Tab] = []
+        var seen: Set<UUID> = []
+        func add(_ row: Tab) {
+            for tab in tabManager.panes(of: row) where seen.insert(tab.id).inserted { tabs.append(tab) }
+        }
+        for item in items {
+            switch item {
+            case .tab(let id):
+                if let tab = tabManager.tab(with: id) { add(tab) }
+            case .tabGroup(let id):
+                for tab in tabManager.tabs(inGroup: id) { add(tab) }
+            default:
+                break
+            }
+        }
+        return tabs
+    }
+
+    /// How many picked tab cards sit under another picked tab card. Delete removes the whole run either way. The
+    /// title counts the run once, at its top picked tab.
+    func pickedNestedTabCount(in cards: [RemovalCard]) -> Int {
+        let ids = Set(cards.filter(\.isTab).map(\.id))
+        guard !ids.isEmpty else { return 0 }
+        var count = 0
+        for card in cards where card.isTab {
+            var parent = tabManager.tab(with: card.id)?.parentID
+            while let id = parent {
+                if ids.contains(id) { count += 1; break }
+                parent = tabManager.tab(with: id)?.parentID
+            }
+        }
+        return count
+    }
+
     /// The pinned page of each picked pinned row, the left one for a pinned split.
     func markedPinRows(_ items: [SidebarItem]) -> [UUID] {
         items.compactMap { item in if case .bookmark(let id) = item { id } else { nil } }
@@ -962,6 +1141,50 @@ extension BrowserWindowController {
     /// Every pinned page in these rows, all of a pinned split or group.
     func markedPinPages(_ pins: [UUID]) -> [UUID] {
         pins.flatMap { id in Library.shared.pinnedSplit(containing: id).map(\.ids) ?? [id] }
+    }
+
+    /// The open pages behind a picked set's cards: a favourite, a pinned tile or row, every page of a pinned split or
+    /// group, and a live folder's page. A split or group expands to all its open pages. Tabs are left out: their rows
+    /// close. Only this window's pages count, so a private window unloads nothing another window has open.
+    func pickedUnloadPages(_ items: [SidebarItem]) -> [Tab] {
+        var ids: [UUID] = []
+        for item in items {
+            switch item {
+            case .bookmark(let id):
+                if let split = Library.shared.pinnedSplit(containing: id) { ids += split.ids }
+                else if let group = Library.shared.pinnedGroup(containing: id) { ids += group.bookmarkIDs }
+                else { ids.append(id) }
+            case .folder(let id):
+                // A pinned group's folder row carries every page in it; a plain folder has no pages of its own here.
+                if let folder = Library.shared.folder(id), folder.groupID != nil { ids += folder.bookmarkIDs }
+            default:
+                break
+            }
+        }
+        var pages: [Tab] = []
+        var seen = Set<UUID>()
+        for id in ids {
+            guard let tab = tabManager.bookmarkTab(for: id), seen.insert(tab.id).inserted else { continue }
+            pages.append(tab)
+        }
+        return pages
+    }
+
+    /// The picked pins, one id per card: a pinned split or group counts once, and a live page is not a pin.
+    private func pinnedCards(_ pins: [UUID]) -> [UUID] {
+        var cards: [UUID] = []
+        for id in pins where !Library.shared.isLivePage(id) && !Library.shared.isFavorite(id)
+            && Library.shared.spaceID(ofBookmark: id) != nil {
+            let card = Library.shared.pinnedSplit(containing: id)?.ids.first
+                ?? Library.shared.pinnedGroup(containing: id)?.bookmarkIDs.first ?? id
+            if !cards.contains(card) { cards.append(card) }
+        }
+        return cards
+    }
+
+    /// Marks the live folder pages among these read or unread, each only if it needs it.
+    func setLivePagesRead(_ pins: [UUID], _ read: Bool) {
+        for id in pins where Library.shared.isLivePage(id) { LiveFolders.shared.setRead(bookmark: id, read) }
     }
 
     func unpinMarked(_ pins: [UUID]) {
@@ -1042,35 +1265,33 @@ extension BrowserWindowController {
 
     /// Takes pinned pages out of the sidebar, open ones closing first. ⌘Z (or Undo on the toast) puts them back.
     func removePinnedWithUndo(_ pins: [UUID]) {
-        guard !tabManager.isPrivate, !pins.isEmpty else { return }
-        let ids = markedPinPages(pins)
-        pageChange(String(localized: "Remove Pinned Pages", comment: "Undo action name, shown in Edit › Undo.")) { [tabManager] in
-            Library.shared.together {
-                tabManager.close(ids.compactMap(tabManager.bookmarkTab(for:)))
-                Library.shared.removeBookmarks(ids)
-            }
-        }
-        let what = pins.count == 1 ? String(localized: "Removed 1 pinned page", comment: "Toast")
-            : String(localized: "Removed \(pins.count) pinned pages", comment: "Toast after removing several pinned pages")
+        // A live folder's page belongs to its feed: it never comes out of the sidebar as a pin.
+        let cards = pinnedCards(pins).map { BrowserWindowController.RemovalCard(id: $0, isFavorite: false) }
+        guard !tabManager.isPrivate, !cards.isEmpty else { return }
+        let name = SidebarMenus.removePinsTitle(cards.count)
+        pageChange(name) { [tabManager] in BrowserWindowController.removeCards(cards, in: tabManager) }
+        let what = cards.count == 1 ? String(localized: "Removed 1 pinned page", comment: "Toast")
+            : String(localized: "Removed \(cards.count) pinned pages", comment: "Toast after removing several pinned pages")
         Toast.show(what, symbol: "pin.slash", action: (String(localized: "Undo", comment: "Toast button"), { [weak self] in
-            guard let undo = self?.sidebarUndo, undo.canUndo, undo.undoActionName == String(localized: "Remove Pinned Pages", comment: "Undo action name, shown in Edit › Undo.") else { return }
+            guard let undo = self?.sidebarUndo, undo.canUndo, undo.undoActionName == name else { return }
             undo.undo()
         }), duration: Toast.undoDuration, in: self)
     }
 
-    /// ⌘W on picked rows: what it does to one row, to all of them. Tabs close, with the count and Undo; pinned
-    /// pages unload and stay pinned.
+    /// ⌘W on picked rows and cards: the picked tabs close, with the count and Undo; every picked card's open pages
+    /// unload and the cards stay. A pinned split or group unloads all its open pages.
     func closeMarked(_ items: [SidebarItem]) {
-        let tabs = markedTabs(items)
-        let pages = markedPinPages(markedPinRows(items)).compactMap(tabManager.bookmarkTab(for:))
+        let tabs = markedCloseTabs(items)
+        let pages = pickedUnloadPages(items)
         if tabs.isEmpty { closeManyWithUndo(pages); return }
         closeManyWithUndo(pages + tabs)
         showClosedToast(tabs.count)
     }
 
-    /// What ⌘W closes with these rows picked, for the File menu to say: their tabs and open pinned pages.
+    /// What ⌘W closes or unloads with these rows and cards picked, for the File menu to say: the picked tab rows and
+    /// every open page behind the picked cards. A picked group counts every tab it closes.
     func closingCount(_ items: [SidebarItem]) -> Int {
-        markedTabRows(items).count + markedPinRows(items).filter { id in markedPinPages([id]).contains { tabManager.bookmarkTab(for: $0) != nil } }.count
+        markedCloseTabs(items).count + pickedUnloadPages(items).count
     }
 
     // MARK: Groups of tabs (#209)
@@ -1107,12 +1328,16 @@ extension BrowserWindowController {
         })
     }
 
-    /// ⌫ on picked rows: their tabs close and their pinned pages come out of the sidebar, as one ⌘Z.
-    func listRemove(_ items: [SidebarItem]) {
-        let pins = markedPinRows(items)
-        let tabs = markedTabs(items)
-        if !pins.isEmpty, !tabManager.isPrivate { removePinnedWithUndo(pins) }
-        // The tabs last, so the toast's Undo (Close Tabs) takes back both: they're one step.
-        if !tabs.isEmpty { closeManyWithUndoToast(tabs) }
+    /// ⌘⌫ on picked rows and cards: the cards go, each open page closes, and no tab takes their place.
+    func listDelete(_ items: [SidebarItem]) {
+        let picked = pickedSidebarItems(with: items)
+        let cards = pickedDeleteCards(in: picked)
+        let title = SidebarMenus.deleteTitle(for: cards, nestedTabs: pickedNestedTabCount(in: cards))
+        deleteCardsWithUndo(cards, title: title)
+    }
+
+    /// ⌘⌫ while only cards are picked: the grids never take the keyboard, so the window's key monitor sends it here.
+    func deletePickedCards() {
+        listDelete(sidebar.list.marked)
     }
 }

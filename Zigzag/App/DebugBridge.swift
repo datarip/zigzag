@@ -3741,7 +3741,7 @@ enum DebugBridge {
         case "removefavorite":
             // removefavorite <title>: the Remove from Favorites menu action, undoable.
             if let favorite = Library.shared.favorites.first(where: { $0.title == arg }) {
-                controller.removeFavoriteWithUndo(favorite.id)
+                controller.removeFavoritesWithUndo([favorite.id])
             }
         case "save": WindowManager.shared.saveNow(synchronously: true)
         default: break

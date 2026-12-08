@@ -8,8 +8,14 @@
   No test yet.
 - ⇧⌘N → a new private window.
   No test yet.
-- ⌘W → closes the command bar, the overview card, floating content or the picked rows if one is up, else the tab (undoable); ⇧⌘W closes the window, ⌥⌘W the other tabs.
+- ⌘W → closes the command bar, the overview card, floating content or the picked rows and cards if one is up, else the tab (undoable); picked cards unload and stay, picked tabs close, and a pinned split or group unloads every page. ⇧⌘W closes the window, ⌥⌘W the other tabs.
   Test: MenuShortcutsTests.commandWClosesWhatIsUpFirstThenTheTab
+  Test: MenuShortcutsTests.commandWOnPickedCardsUnloadsThemAndLeavesTheSelectedTab
+  Test: MenuShortcutsTests.commandWOnAMixedPickUnloadsCardsAndClosesTabs
+  Test: MenuShortcutsTests.commandWOnPickedTabsStillClosesThem
+  Test: MenuShortcutsTests.commandWWithNoPickStillClosesTheSelectedTab
+- With cards or rows picked, File › Close Tab says Close n Tabs, counting the picked tab rows and every open page behind the picked cards. The picked count follows the same pick ⌘W acts on.
+  Test: MenuShortcutsTests.theFileMenuTitleCountsPickedCards
 - ⇧⌘T → the most recently closed tab or window comes back, across all windows.
   Test: ReopenLastClosedTests.theLatestClosedComesBackFirst
   Test: EverydayFlowsTests.shiftCommandTBringsBackAClosedWindow
@@ -39,6 +45,30 @@
   Test: NumberHintsTests.theNumbersOwnKeysKeepThemShown
 - ⌘Y → History, and ⌘, → Settings, each opens as a tab in the front window.
   No test yet.
+
+## Sidebar keys
+- ⌘⌫ on picked cards, rows, folders, live folders, tabs and tab groups → deletes and closes them. The card and its open page go, and no tab takes their place. A folder goes with its pages and every folder inside it. A live folder goes with its feed. A picked tab closes as ⌘W or its × does, both pages of a split, and a tab group closes every tab in it, each row counting once. One ⌘Z brings them all back, and ⇧⌘Z deletes them again. Tabs and groups alone say Delete Tab or Delete n Tabs. A mixed pick says Delete n items. Plain ⌫ does nothing to a pick, rows and cards alike.
+  Test: SidebarDeleteKeyTests.commandDeleteDeletesASinglePickedCard
+  Test: SidebarDeleteKeyTests.commandDeleteDeletesEveryPickedCard
+  Test: SidebarDeleteKeyTests.commandDeleteDeletesAPickedFolder
+  Test: SidebarDeleteKeyTests.commandDeleteDeletesALiveFolderAndItsFeedPages
+  Test: SidebarDeleteKeyTests.commandDeleteDeletesSeveralLiveFoldersInOneUndo
+  Test: SidebarDeleteKeyTests.commandDeleteWithNoPickDoesNothing
+  Test: SidebarDeleteKeyTests.commandDeleteClosesPickedRegularTabs
+  Test: SidebarDeleteKeyTests.commandDeleteClosesASplitRowOnceLikeItsX
+  Test: SidebarDeleteKeyTests.undoAfterDeletingRegularTabsRestoresThemInTheirPlaces
+  Test: SidebarDeleteKeyTests.aMixedDeleteOfTabsAndCardsUsesOneUndo
+  Test: SidebarDeleteKeyTests.undoAfterAMixedTabAndCardDeleteRestoresEveryTabAndCard
+  Test: SidebarDeleteKeyTests.aPrivateWindowDeletesOnlyItsOwnTabs
+  Test: SidebarDeleteKeyTests.plainDeleteChangesNothingForPickedRows
+  Test: SidebarDeleteKeyTests.plainDeleteChangesNothingForPickedTiles
+  Test: SidebarDeleteKeyTests.plainDeleteChangesNothingForPickedTabs
+  Test: SidebarDeleteKeyTests.undoAfterDeletingEveryPinnedTileRestoresEveryCard
+  Test: SidebarRowMenuTests.theDeleteTitleCountsTabs
+  Test: SidebarRowMenuTests.theDeleteTitleSaysDeleteItemsWhenATabJoinsCards
+  Test: SidebarRowMenuTests.thePickedCountIncludesTabs
+  Test: SidebarRowMenuTests.deletingAFavoriteCardLeavesNoTab
+  Test: TabGroupsTests.commandDeleteClosesAPickedTabGroupOnce
 
 ## Page
 - ⌘L → the command bar opens over the address with the current URL selected; Return on it unchanged reloads.

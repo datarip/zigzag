@@ -24,8 +24,8 @@ protocol SidebarListDelegate: AnyObject {
     func listClose(_ tab: Tab)
     /// Closes several at once; ⌘Z brings them all back.
     func listClose(_ tabs: [Tab])
-    /// ⌫ on picked rows: their tabs close and their pinned pages come out of the sidebar, as one change.
-    func listRemove(_ items: [SidebarItem])
+    /// ⌘⌫ on picked rows and cards: the cards go, each open page closes, and no tab takes their place.
+    func listDelete(_ items: [SidebarItem])
     func listNewTab()
     /// Clear: every tab in the space but the one you're on; with only that one left, it too.
     func listClearTabs()
@@ -135,6 +135,8 @@ extension SidebarListDelegate {
     func listPinGroup(_ id: UUID, to drop: SidebarDrop, in spaceID: UUID) {
         listPinGroup(id, at: drop.index, in: spaceID, folder: drop.folder)
     }
+    /// A host with no Delete of its own removes nothing.
+    func listDelete(_ items: [SidebarItem]) {}
     func listFavoriteTabInWindow(_ tab: Tab, controller: BrowserWindowController) -> Bool { false }
     /// One row at a time: each method asks its own profile question. A window with several picked rows overrides this
     /// with one question for the lot.
@@ -1441,6 +1443,14 @@ final class SidebarListView: NSView {
         return nil
     }
 
+    /// The group row a drop lights. A tab dropped on a group row's middle is `.onto`; a pinned page's drop there is
+    /// the gap at the group's end, which joins the group too, so it lights the row as another window's line does.
+    private func groupTarget(of drop: SidebarDrop?, dragging item: SidebarItem?) -> UUID? {
+        if case .onto(.tabGroup(let id))? = drop?.place { return id }
+        if case .bookmark? = item { return drop?.group }
+        return nil
+    }
+
     /// The folder a drop lands in, from a folder row's middle or the parent at its gap, and every folder above it.
     private func folderChain(for drop: SidebarDrop?) -> Set<UUID> {
         var chain: Set<UUID> = []
@@ -1573,7 +1583,7 @@ final class SidebarListView: NSView {
         live.targetIndex = target.index
         live.drop = target.drop
         live.folderTarget = folderTarget(of: target.drop)
-        live.groupTarget = groupTarget(of: target.drop)
+        live.groupTarget = groupTarget(of: target.drop, dragging: live.item)
         self.drag = live
         showFolderTarget(live.folderTarget ?? live.groupTarget)
         placeLine()
@@ -2189,8 +2199,9 @@ final class SidebarListView: NSView {
     /// The click monitor that lets a mark go when the click lands outside the list.
     nonisolated(unsafe) private var outsideClickMonitor: Any?
 
-    /// Whether the keys act on the picked rows: there are some, and nothing else has taken the keyboard since.
-    var marksHaveFocus: Bool { marked.count > 1 && window?.firstResponder === self }
+    /// Whether ⌘W and the File menu act on the picked rows: there are some, and nothing else has taken the keyboard
+    /// since. One picked row counts, as its own × does; plain ⌫ acts on nothing (see `keyDown`).
+    var marksHaveFocus: Bool { !marked.isEmpty && window?.firstResponder === self }
 
     private func takeFocus() {
         guard !marked.isEmpty, let window, window.firstResponder !== self else { return }
@@ -2214,10 +2225,10 @@ final class SidebarListView: NSView {
             onEscape?()
             clearMarks()
         } else if Self.isDeleteKey(event.keyCode), mods.isEmpty || mods == .command {
-            // The keys act on a picked set: one row is marked to see and to keep through its menu, not to delete.
-            guard marked.count > 1, !event.isARepeat else { return }
+            // Only ⌘⌫ acts on a pick, rows and cards alike. Plain ⌫ belongs to the page.
+            guard !event.isARepeat, mods == .command else { return }
             (window as? BrowserWindow)?.holdsBackDeleteRepeats = true
-            delegate?.listRemove(marked)
+            delegate?.listDelete(marked)
         } else {
             super.keyDown(with: event)
         }
@@ -3945,7 +3956,7 @@ final class SidebarListView: NSView {
                 if section == .bookmarks, !drag.pinnable { section = nil }
             }
             let folderHit: UUID? = if case .onto(.folder(let id))? = drop?.place { id } else { nil }
-            let groupHit: UUID? = if case .onto(.tabGroup(let id))? = drop?.place { id } else { nil }
+            let groupHit = groupTarget(of: drop, dragging: drag.item)
             if folderHit != drag.folderTarget || groupHit != drag.groupTarget {
                 drag.folderTarget = folderHit
                 drag.groupTarget = groupHit
@@ -4600,8 +4611,9 @@ final class SidebarListView: NSView {
 
         let space = manager.currentSpaceID
         // Onto a group row in this space: tabs go in after its last. A drop from another space takes the group with
-        // the whole run below, so the tabs are the picked set, not this list's rows.
-        if let group = drag.groupTarget, drag.originSpace == space {
+        // the whole run below, so the tabs are the picked set, not this list's rows. A pinned page is not a tab: its
+        // gap in `tabDrop` carries the group, and `place` takes it there, so it falls through instead of stopping here.
+        if let group = drag.groupTarget, drag.originSpace == space, !tabs.isEmpty {
             delegate?.listAddToGroup(tabs, group: group)
             return tab.map(landingView(for:)) ?? rows[drag.item]
         }

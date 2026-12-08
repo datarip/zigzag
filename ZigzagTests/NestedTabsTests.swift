@@ -843,6 +843,20 @@ struct NestedTabRowsTests {
                                                         windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)))
     }
 
+    /// The × on a tab's row, as a click presses it.
+    private func pressClose(_ tab: Tab, in controller: BrowserWindowController) throws {
+        let list = controller.sidebar.list
+        list.reload(animated: false)
+        list.layoutSubtreeIfNeeded()
+        let row = try #require(list.row(for: tab) as? TabRowView)
+        row.isHovered = true
+        row.layoutSubtreeIfNeeded()
+        #expect(!row.closeButton.isHidden)
+        let event = try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0,
+                                                    windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
+        row.closeButton.onClick?(event)
+    }
+
     @Test func theChevronGoesWithTheLastTabUnderIt() throws {
         try inWindow(3) { controller, tabs in
             let manager = controller.tabManager, list = controller.sidebar.list

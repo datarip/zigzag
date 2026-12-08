@@ -250,6 +250,111 @@ import Testing
         }
     }
 
+    private func cardClick(_ flags: NSEvent.ModifierFlags) -> NSEvent {
+        NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                           windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+
+    private func run(_ item: NSMenuItem?) throws {
+        let item = try #require(item)
+        NSApp.sendAction(try #require(item.action), to: item.target, from: item)
+    }
+
+    /// A mixed pick of a favorite and a pinned page comes back in one undo, both grids where they were.
+    @Test func undoAfterAMixedRemovalRestoresBothGrids() throws {
+        try inWindow(["0"]) { controller, tabs, space in
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let profile = controller.tabManager.profile.id
+            let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/group/mixed-fav")!, title: "Fav", in: profile)
+            let pin = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/group/mixed-pin")!, title: "Pin", to: space))
+            controller.sidebar.favorites.reload(favorites: Library.shared.favoriteTiles(in: profile), selectedID: nil)
+            controller.reloadPinnedTiles()
+            controller.sidebar.layoutSubtreeIfNeeded()
+            _ = controller.cardClicked(.favorite, id: favorite.id, event: cardClick(.command))
+            _ = controller.cardClicked(.pinned, id: pin.id, event: cardClick(.command))
+
+            let menu = SidebarMenus.bookmarkMenu(for: pin, controller: controller)
+            try run(menu.items.first { $0.title == "Remove 2 Cards" })
+            #expect(!Library.shared.isFavorite(favorite.id))
+            #expect(Library.shared.bookmark(pin.id) == nil)
+            #expect(controller.tabManager.tabs(in: space).map(\.id) != tabs.map(\.id))
+
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.isFavorite(favorite.id))
+            #expect(Library.shared.bookmarks(in: space).map(\.id) == [pin.id])
+            #expect(controller.tabManager.tabs(in: space).map(\.id) == tabs.map(\.id))
+            controller.sidebar.favorites.reload(favorites: Library.shared.favoriteTiles(in: profile), selectedID: nil)
+            controller.reloadPinnedTiles()
+            controller.sidebar.layoutSubtreeIfNeeded()
+            #expect(controller.sidebar.favorites.tileIDs == [favorite.id])
+            #expect(controller.sidebar.pinnedTiles.tileIDs == [pin.id])
+        }
+    }
+
+    /// Delete Pinned Page on a row takes the card out and leaves no tab.
+    @Test func deletingAPinnedRowLeavesNoTab() throws {
+        try inWindow(["0"]) { controller, _, space in
+            let pin = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/group/delete-row")!, title: "Delete Row", to: space))
+            controller.tabManager.openBookmark(pin)
+            controller.sidebar.list.reload(animated: false)
+            #expect(controller.tabManager.bookmarkTab(for: pin.id) != nil)
+
+            let menu = SidebarMenus.bookmarkMenu(for: pin, controller: controller)
+            try run(menu.items.first { $0.title == "Delete Pinned Page" })
+            #expect(Library.shared.bookmark(pin.id) == nil)
+            #expect(controller.tabManager.bookmarkTab(for: pin.id) == nil)
+            #expect(controller.tabManager.tabs(in: space).map(\.url) == [URL(string: "https://example.com/group/0")!])
+        }
+    }
+
+    /// Delete Folder takes a pinned folder, its pages and every folder inside it, at any depth.
+    @Test func deletingAPinnedFolderRemovesItAndItsContents() throws {
+        try inWindow(["0"]) { controller, _, space in
+            let page = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/group/folder-page")!, title: "Page", to: space))
+            let deeper = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/group/folder-deeper")!, title: "Deeper", to: space))
+            let outer = try #require(Library.shared.addFolder(named: "Outer", with: [page.id], in: space))
+            let inner = try #require(Library.shared.addFolder(named: "Inner", with: [deeper.id], in: space, parent: .some(outer.id)))
+            let keep = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/group/folder-keep")!, title: "Keep", to: space))
+            controller.sidebar.list.reload(animated: false)
+
+            let menu = SidebarMenus.folderMenu(for: outer, controller: controller)
+            try run(menu.items.first { $0.title == "Delete Folder" })
+            #expect(Library.shared.folder(outer.id) == nil)
+            #expect(Library.shared.folder(inner.id) == nil)
+            #expect(Library.shared.bookmark(page.id) == nil)
+            #expect(Library.shared.bookmark(deeper.id) == nil)
+            #expect(Library.shared.bookmark(keep.id) != nil)
+            #expect(controller.sidebarUndo.undoActionName == "Delete Folder")
+        }
+    }
+
+    /// One undo after Delete Folder restores the folder, its place, its open state and its contents.
+    @Test func undoAfterDeletingAFolderRestoresItsPlaceAndContents() throws {
+        try inWindow(["0"]) { controller, _, space in
+            let page = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/group/undo-folder-page")!, title: "Page", to: space))
+            let deeper = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/group/undo-folder-deeper")!, title: "Deeper", to: space))
+            let outer = try #require(Library.shared.addFolder(named: "Outer", with: [page.id], in: space))
+            let inner = try #require(Library.shared.addFolder(named: "Inner", with: [deeper.id], in: space, parent: .some(outer.id)))
+            Library.shared.setFolderOpen(outer.id, false)
+            let before = Library.shared.snapshot
+            controller.sidebar.list.reload(animated: false)
+            let shown = try #require(Library.shared.folder(outer.id))
+
+            let menu = SidebarMenus.folderMenu(for: shown, controller: controller)
+            try run(menu.items.first { $0.title == "Delete Folder" })
+            #expect(Library.shared.folder(outer.id) == nil)
+
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.snapshot == before)
+            #expect(Library.shared.folder(outer.id)?.isOpen == false)
+            #expect(Library.shared.folder(outer.id)?.bookmarkIDs == [page.id])
+            #expect(Library.shared.folder(inner.id)?.bookmarkIDs == [deeper.id])
+            #expect(Library.shared.bookmark(deeper.id) != nil)
+        }
+    }
+
     /// ⌘D (File › Save Group) on a tab of a group saves the group as one folder, and ⌘Z brings the group back.
     @Test func commandDSavesTheWholeGroupAndUndoes() throws {
         try inWindow(["0", "1", "2"]) { controller, tabs, space in
@@ -1096,6 +1201,54 @@ import Testing
             #expect(tabs[0].bookmarkID == (intoPinned ? mark : nil))
             controller.sidebarUndo.undo()
             #expect(manager.split(for: tabs[1])?.ids.count == 2)
+        }
+    }
+
+    // MARK: Unloading a pick (#I6)
+
+    /// A two-page pinned split tile's menu unloads both pages and keeps the pin.
+    @Test func aPinnedSplitTilesMenuUnloadsBothPages() throws {
+        try inWindow(["0", "1"]) { controller, tabs, space in
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let manager = controller.tabManager
+            manager.makeSplit(tabs[0], with: tabs[1])
+            manager.bookmarkTab(tabs[0], in: space)
+            let marks = tabs.compactMap(\.bookmarkID)
+            #expect(marks.count == 2)
+            controller.reloadPinnedTiles()
+            controller.sidebar.layoutSubtreeIfNeeded()
+
+            let first = try #require(Library.shared.bookmark(marks[0]))
+            let menu = SidebarMenus.bookmarkMenu(for: first, controller: controller)
+            let unload = try #require(menu.items.first { $0.title.hasPrefix("Unload") }, "\(menu.items.map(\.title))")
+            #expect(unload.title == "Unload 2 Pages")
+            try run(unload)
+
+            #expect(marks.allSatisfy { manager.bookmarkTab(for: $0) == nil })
+            #expect(Library.shared.pinnedSplit(containing: marks[0])?.ids == marks)
+        }
+    }
+
+    /// A pinned group unloads every open page from its menu and stays pinned.
+    @Test func aPinnedGroupUnloadsEveryOpenPage() throws {
+        try inWindow(["0", "1", "2"]) { controller, tabs, space in
+            let manager = controller.tabManager
+            _ = try #require(manager.makeGroup(with: tabs, name: "Group"))
+            manager.bookmarkTab(tabs[0], in: space)
+            let mark = try #require(tabs[0].bookmarkID)
+            let folder = try #require(Library.shared.pinnedGroup(containing: mark))
+            #expect(folder.bookmarkIDs == tabs.compactMap(\.bookmarkID))
+            controller.sidebar.list.reload(animated: false)
+
+            let menu = SidebarMenus.folderMenu(for: folder, controller: controller)
+            let unload = try #require(menu.items.first { $0.title.hasPrefix("Unload") }, "\(menu.items.map(\.title))")
+            #expect(unload.title == "Unload 3 Pages")
+            try run(unload)
+
+            #expect(tabs.compactMap(\.bookmarkID).allSatisfy { manager.bookmarkTab(for: $0) == nil })
+            #expect(Library.shared.folder(folder.id)?.bookmarkIDs == folder.bookmarkIDs)
         }
     }
 }

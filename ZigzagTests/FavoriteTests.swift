@@ -94,6 +94,272 @@ struct FavoriteTests {
     }
 }
 
+/// Removing picked cards: two favorites or two pinned tiles go together, one undo brings them back.
+@MainActor
+struct FavoriteRemovalTests {
+    private func withLibrary(_ body: () throws -> Void) rethrows {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        try body()
+    }
+
+    private func click(_ flags: NSEvent.ModifierFlags) -> NSEvent {
+        NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                           windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+
+    private func window(in space: UUID) -> (BrowserWindowController, TabManager) {
+        let manager = TabManager(spaceID: space)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        controller.window?.orderFront(nil)
+        controller.sidebar.favorites.columnsOverride = 3
+        controller.sidebar.layoutSubtreeIfNeeded()
+        return (controller, manager)
+    }
+
+    private func reloadCards(_ controller: BrowserWindowController) {
+        let profile = controller.tabManager.profile.id
+        controller.sidebar.favorites.reload(favorites: Library.shared.favoriteTiles(in: profile), selectedID: nil)
+        controller.reloadPinnedTiles()
+        controller.sidebar.layoutSubtreeIfNeeded()
+    }
+
+    /// A space with none of the Mac's own pins or favorites, so a test's order is its own.
+    private func empty(_ space: UUID, profile: UUID) {
+        for favorite in Library.shared.favorites(in: profile) { Library.shared.removeBookmark(favorite.id) }
+        for id in Library.shared.bookmarks(in: space).map(\.id) { Library.shared.removeBookmark(id) }
+    }
+
+    private func run(_ menu: NSMenu, _ title: String) throws {
+        let item = try #require(menu.items.first { $0.title == title })
+        NSApp.sendAction(try #require(item.action), to: item.target, from: item)
+    }
+
+    /// Two picked favorites go in one step, and one undo brings both back.
+    @Test func removingTwoPickedFavoritesRemovesBothInOneUndo() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let profile = Library.shared.profileID(ofSpace: space)
+            let first = Library.shared.addFavorite(url: URL(string: "https://example.com/remove/fav1")!, title: "Fav 1", in: profile)
+            let second = Library.shared.addFavorite(url: URL(string: "https://example.com/remove/fav2")!, title: "Fav 2", in: profile)
+            let (controller, manager) = window(in: space)
+            defer { controller.window?.close(); manager.invalidate() }
+            reloadCards(controller)
+            _ = controller.cardClicked(.favorite, id: first.id, event: click(.command))
+            _ = controller.cardClicked(.favorite, id: second.id, event: click(.command))
+
+            try run(SidebarMenus.favoriteMenu(for: first, controller: controller), SidebarMenus.removeFavoritesTitle(2))
+            #expect(!Library.shared.isFavorite(first.id))
+            #expect(!Library.shared.isFavorite(second.id))
+            #expect(controller.sidebarUndo.undoActionName == SidebarMenus.removeFavoritesTitle(2))
+
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.isFavorite(first.id))
+            #expect(Library.shared.isFavorite(second.id))
+        }
+    }
+
+    /// Undo puts every picked favorite back where it was, and its pinned page back where it was pinned.
+    @Test func undoRestoresEachPickedFavoriteToItsOldPlace() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let profile = Library.shared.profileID(ofSpace: space)
+            empty(space, profile: profile)
+            let first = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/pin1")!, title: "Pin 1", to: space))
+            let second = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/pin2")!, title: "Pin 2", to: space))
+            let third = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/pin3")!, title: "Pin 3", to: space))
+            let fourth = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/pin4")!, title: "Pin 4", to: space))
+            Library.shared.makeFavorite(fourth.id, in: profile)
+            Library.shared.makeFavorite(second.id, in: profile)
+            let (controller, manager) = window(in: space)
+            defer { controller.window?.close(); manager.invalidate() }
+            reloadCards(controller)
+            _ = controller.cardClicked(.favorite, id: fourth.id, event: click(.command))
+            _ = controller.cardClicked(.favorite, id: second.id, event: click(.command))
+
+            try run(SidebarMenus.favoriteMenu(for: fourth, controller: controller), SidebarMenus.removeFavoritesTitle(2))
+            #expect(Library.shared.bookmarks(in: space).map(\.id) == [first.id, second.id, third.id, fourth.id],
+                    "\(Library.shared.bookmarks(in: space).map(\.title))")
+
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.favorites(in: profile).map(\.id) == [fourth.id, second.id])
+            #expect(Library.shared.bookmarks(in: space).map(\.id) == [first.id, third.id])
+        }
+    }
+
+    /// Two picked pinned tiles go in one step, and one undo brings both back in order.
+    @Test func removingTwoPickedPinnedTilesRemovesBothInOneUndo() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let space = Library.shared.spaces[0].id
+            empty(space, profile: Library.shared.profileID(ofSpace: space))
+            let first = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/tile1")!, title: "Tile 1", to: space))
+            let second = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/tile2")!, title: "Tile 2", to: space))
+            let third = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/tile3")!, title: "Tile 3", to: space))
+            let (controller, manager) = window(in: space)
+            defer { controller.window?.close(); manager.invalidate() }
+            reloadCards(controller)
+            _ = controller.cardClicked(.pinned, id: first.id, event: click(.command))
+            _ = controller.cardClicked(.pinned, id: second.id, event: click(.command))
+
+            try run(SidebarMenus.bookmarkMenu(for: first, controller: controller), SidebarMenus.removePinsTitle(2))
+            #expect(Library.shared.bookmarks(in: space).map(\.id) == [third.id])
+            #expect(controller.sidebarUndo.undoActionName == SidebarMenus.removePinsTitle(2))
+
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.bookmarks(in: space).map(\.id) == [first.id, second.id, third.id])
+        }
+    }
+
+    /// Undo puts every removed pin back in its old place, with none left behind as a tab.
+    @Test func undoRestoresEachPinnedPageToItsOldPlace() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let space = Library.shared.spaces[0].id
+            empty(space, profile: Library.shared.profileID(ofSpace: space))
+            let first = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/place1")!, title: "Place 1", to: space))
+            let second = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/place2")!, title: "Place 2", to: space))
+            let third = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/place3")!, title: "Place 3", to: space))
+            let fourth = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/place4")!, title: "Place 4", to: space))
+            let (controller, manager) = window(in: space)
+            defer { controller.window?.close(); manager.invalidate() }
+            reloadCards(controller)
+            _ = controller.cardClicked(.pinned, id: first.id, event: click(.command))
+            _ = controller.cardClicked(.pinned, id: third.id, event: click(.command))
+
+            try run(SidebarMenus.bookmarkMenu(for: first, controller: controller), SidebarMenus.removePinsTitle(2))
+            #expect(Library.shared.bookmarks(in: space).map(\.id) == [second.id, fourth.id])
+            #expect(manager.tabs(in: space).map(\.url) == [first.url, third.url])
+
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.bookmarks(in: space).map(\.id) == [first.id, second.id, third.id, fourth.id])
+            #expect(manager.tabs(in: space).isEmpty)
+        }
+    }
+
+    /// A mixed pick of a favorite and a pinned tile goes in one step, and both pages come back as tabs in picked order.
+    @Test func aMixedPickRemovesEveryCardInPickedOrder() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let space = Library.shared.spaces[0].id
+            let profile = Library.shared.profileID(ofSpace: space)
+            empty(space, profile: profile)
+            let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/remove/mixed-fav")!, title: "Mixed Fav", in: profile)
+            let pin = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/mixed-pin")!, title: "Mixed Pin", to: space))
+            let (controller, manager) = window(in: space)
+            defer { controller.window?.close(); manager.invalidate() }
+            reloadCards(controller)
+            _ = controller.cardClicked(.favorite, id: favorite.id, event: click(.command))
+            _ = controller.cardClicked(.pinned, id: pin.id, event: click(.command))
+
+            try run(SidebarMenus.favoriteMenu(for: favorite, controller: controller), "Remove 2 Cards")
+            #expect(!Library.shared.isFavorite(favorite.id))
+            #expect(Library.shared.bookmark(pin.id) == nil)
+            #expect(manager.tabs(in: space).map(\.url) == [favorite.url, pin.url])
+            #expect(controller.sidebarUndo.undoActionName == "Remove 2 Cards")
+        }
+    }
+
+    /// Each page of a mixed removal returns as a regular tab at the first tab position, in picked order.
+    @Test func aMixedRemovalReturnsEachPageAsATab() throws {
+        try withLibrary {
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let space = Library.shared.spaces[0].id
+            let profile = Library.shared.profileID(ofSpace: space)
+            empty(space, profile: profile)
+            let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/remove/tab-fav")!, title: "Tab Fav", in: profile)
+            let pin = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/remove/tab-pin")!, title: "Tab Pin", to: space))
+            let (controller, manager) = window(in: space)
+            defer { controller.window?.close(); manager.invalidate() }
+            let existing = URL(string: "https://example.com/remove/existing")!
+            _ = manager.newTab(url: existing, spaceID: space, select: false)
+            reloadCards(controller)
+            _ = controller.cardClicked(.favorite, id: favorite.id, event: click(.command))
+            _ = controller.cardClicked(.pinned, id: pin.id, event: click(.command))
+
+            try run(SidebarMenus.favoriteMenu(for: favorite, controller: controller), "Remove 2 Cards")
+            #expect(manager.tabs(in: space).map(\.url) == [favorite.url, pin.url, existing])
+        }
+    }
+
+    /// One undo brings a deleted favorite and its open page back.
+    @Test func undoAfterDeletingAFavoriteRestoresIt() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let profile = Library.shared.profileID(ofSpace: space)
+            empty(space, profile: profile)
+            let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/delete/undo-fav")!, title: "Undo Fav", in: profile)
+            let (controller, manager) = window(in: space)
+            defer { controller.window?.close(); manager.invalidate() }
+            reloadCards(controller)
+            manager.openBookmark(favorite)
+            _ = controller.cardClicked(.favorite, id: favorite.id, event: click(.command))
+
+            try run(SidebarMenus.favoriteMenu(for: favorite, controller: controller), "Delete Favorite")
+            #expect(!Library.shared.isFavorite(favorite.id))
+            #expect(manager.bookmarkTab(for: favorite.id) == nil)
+            #expect(controller.sidebarUndo.undoActionName == "Delete Favorite")
+
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.isFavorite(favorite.id))
+            #expect(manager.bookmarkTab(for: favorite.id) != nil)
+        }
+    }
+
+    /// Redo after an undone Delete takes the card out again.
+    @Test func redoAfterUndoingADeleteDeletesItAgain() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let profile = Library.shared.profileID(ofSpace: space)
+            empty(space, profile: profile)
+            let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/delete/redo-fav")!, title: "Redo Fav", in: profile)
+            let (controller, manager) = window(in: space)
+            defer { controller.window?.close(); manager.invalidate() }
+            reloadCards(controller)
+            manager.openBookmark(favorite)
+            _ = controller.cardClicked(.favorite, id: favorite.id, event: click(.command))
+
+            try run(SidebarMenus.favoriteMenu(for: favorite, controller: controller), "Delete Favorite")
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.isFavorite(favorite.id))
+            #expect(controller.sidebarUndo.redoActionName == "Delete Favorite")
+
+            controller.sidebarUndo.redo()
+            #expect(!Library.shared.isFavorite(favorite.id))
+            #expect(manager.bookmarkTab(for: favorite.id) == nil)
+        }
+    }
+
+    /// Delete closes the page the card had open.
+    @Test func deletingACardClosesItsOpenPage() throws {
+        try withLibrary {
+            let space = Library.shared.spaces[0].id
+            let profile = Library.shared.profileID(ofSpace: space)
+            empty(space, profile: profile)
+            let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/delete/open-fav")!, title: "Open Fav", in: profile)
+            let (controller, manager) = window(in: space)
+            defer { controller.window?.close(); manager.invalidate() }
+            reloadCards(controller)
+            manager.openBookmark(favorite)
+            let open = try #require(manager.bookmarkTab(for: favorite.id))
+            _ = controller.cardClicked(.favorite, id: favorite.id, event: click(.command))
+
+            try run(SidebarMenus.favoriteMenu(for: favorite, controller: controller), "Delete Favorite")
+            #expect(open.isClosed)
+            #expect(manager.bookmarkTab(for: favorite.id) == nil)
+            #expect(!manager.tabs(in: space).contains { $0 === open })
+        }
+    }
+}
+
 /// What a bookmark is called when you pin a page.
 /// On Automatic, the favorites' rows look whole: never one tile left alone on a row of its own.
 @MainActor struct FavoriteColumnTests {

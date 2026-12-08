@@ -573,8 +573,24 @@
   Test: SidebarCardDragTests.aPlainDragOfAnUnmarkedParentStillMovesItsRun
   Test: NestedTabsTests.aPickedChildWithUnmarkedGrandchildMovesAlone
   Test: NestedTabsTests.aFoldedPickedParentCarriesItsHiddenRun
-- ⌫, ⌦ or ⌘⌫ with two or more rows picked → picked tabs close and picked pinned pages are removed, once per press.
+- Plain ⌫ does nothing to a picked row, pinned or tab alike. ⌘⌫ with cards or rows picked deletes the picked cards and live folders and closes the picked tabs and tab groups as ⌘W or their × does: a split row closes both pages and counts once, a group row closes every tab in it and counts once, and one undo restores every tab, card and folder in its place with its group and parent. A private window closes only its own tabs.
+  Test: SidebarDeleteKeyTests.plainDeleteChangesNothingForPickedRows
+  Test: SidebarDeleteKeyTests.plainDeleteChangesNothingForPickedTabs
   Test: SidebarDeleteKeyTests.deleteClosesPickedRowsOnceAndOnlyWhilePicked
+  Test: SidebarDeleteKeyTests.commandDeleteClosesPickedRegularTabs
+  Test: SidebarDeleteKeyTests.commandDeleteClosesASplitRowOnceLikeItsX
+  Test: SidebarDeleteKeyTests.undoAfterDeletingRegularTabsRestoresThemInTheirPlaces
+  Test: SidebarDeleteKeyTests.aMixedDeleteOfTabsAndCardsUsesOneUndo
+  Test: SidebarDeleteKeyTests.undoAfterAMixedTabAndCardDeleteRestoresEveryTabAndCard
+  Test: SidebarDeleteKeyTests.aPrivateWindowDeletesOnlyItsOwnTabs
+  Test: TabGroupsTests.commandDeleteClosesAPickedTabGroupOnce
+- ⌘W with cards or rows picked acts on the pick, never the active tab. Picked cards unload their open pages and stay; a pinned split or group unloads every page, and a live folder's page stays in its feed. Picked tabs close as ⌘W does, with one undo. A picked group closes every tab in it, split pages included. With no pick, ⌘W still closes the selected tab.
+  Test: MenuShortcutsTests.commandWOnPickedCardsUnloadsThemAndLeavesTheSelectedTab
+  Test: MenuShortcutsTests.commandWOnAMixedPickUnloadsCardsAndClosesTabs
+  Test: MenuShortcutsTests.commandWOnPickedTabsStillClosesThem
+  Test: MenuShortcutsTests.commandWWithNoPickStillClosesTheSelectedTab
+  Test: SidebarRowMenuTests.aPickedGroupClosesEveryTabInIt
+  Test: MenuShortcutsTests.theFileMenuTitleCountsPickedCards
 - A press on empty sidebar space, below the rows or anywhere blank under the address, also one that goes on to drag the window → the picked rows let go; nothing opens or scrolls. ⌘- and ⇧-presses there keep them, and a double-click there still does what Settings says.
   Test: EverydayFlowsTests.aPressOnEmptySidebarSpaceLetsGoOfPickedRows
 - Esc while the picked rows hold the keys → they let go.
@@ -583,7 +599,6 @@
   Test: EverydayFlowsTests.aPlainClickOnARowGoesToJustThatOne
 - Switching spaces → the picked rows let go.
   Test: EverydayFlowsTests.switchingSpacesLetsGoOfPickedRows
-
 ## Between windows
 - Drag a tab into another window's sidebar → it moves there at the drop line and is shown; it isn't a closed tab, so ⇧⌘T has nothing to reopen.
   Test: OwnWindowTabsTests.aMovedTabLeavesOneWindowForTheOtherAsItIs
