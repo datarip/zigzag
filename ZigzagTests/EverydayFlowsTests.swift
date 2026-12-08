@@ -34,6 +34,25 @@ import WebKit
         try await body(controller, tabs)
     }
 
+    /// Brings the window to the front and waits until the window manager has finished placing it. A new window can be
+    /// moved or tiled a moment after it appears. A resize mid-drag would move the row a held pointer aims at.
+    private func settleForDrag(_ controller: BrowserWindowController) async {
+        controller.window?.orderFrontRegardless()
+        var last = controller.window?.frame
+        var still = 0
+        for _ in 0..<150 {
+            try? await Task.sleep(for: .milliseconds(20))
+            let now = controller.window?.frame
+            if now == last {
+                still += 1
+                if still == 15 { return }
+            } else {
+                last = now
+                still = 0
+            }
+        }
+    }
+
     /// Lets what the window queued on the main queue run, a few turns deep, so the views have caught up: each turn
     /// waits behind everything queued before it.
     private func settle() async {
@@ -948,6 +967,7 @@ import WebKit
     /// sidebar where a Drive row was left over the Tabs line.
     private func withPinnedDrive(_ body: (BrowserWindowController, _ drive: Tab, _ doc: Tab, _ other: Tab) async throws -> Void) async throws {
         try await inWindow(["Doc", "Other"], addressed: [0, 1]) { controller, tabs in
+            await settleForDrag(controller)
             controller.window?.orderBack(nil)
             controller.window?.layoutIfNeeded()
             _ = try pin("PDF")
@@ -1052,6 +1072,7 @@ import WebKit
     @Test(arguments: ["tab", "tabOntoPinnedHalf", "leftHalf", "rightHalf", "splitRow", "secondSplitRow", "splitRowBelowPins"])
     func aTabDraggedIntoPinnedLeavesNoRowBehind(way: String) async throws {
         try await inWindow(["Drive", "Doc", "Other"], addressed: [0, 1, 2]) { controller, tabs in
+            await settleForDrag(controller)
             controller.window?.orderBack(nil)
             controller.window?.layoutIfNeeded()
             let manager = controller.tabManager

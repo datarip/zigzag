@@ -362,6 +362,14 @@ nonisolated struct DragSnapshot {
         if let hit, let hitIndex, case .folder(let id) = hit.item, band == .below,
            folderByID[id] != nil, !blocked.contains(id),
            hitIndex + 1 >= rows.count || rows[hitIndex + 1].depth <= hit.depth {
+            // The folder whose own bottom strip this is can take the row inside as its last child. Sliding right below
+            // the shut Old inside Docs goes inside Old, before the climb out to Docs and Work.
+            if setIn((folderDepth[id] ?? 0) + 1) {
+                let end = blockEnd(from: hitIndex)
+                return BoundaryLanding(level: (folderDepth[id] ?? 0) + 1, folder: id,
+                                       index: folderEnd[id] ?? index,
+                                       above: nearestShown(atOrBefore: end), below: nearestShown(atOrAfter: end + 1))
+            }
             guard let folderID = blockEndingFolder(of: hit, at: hitIndex) else { return nil }
             let end = blockEnd(from: hitIndex)
             let above = nearestShown(atOrBefore: end)
@@ -379,6 +387,19 @@ nonisolated struct DragSnapshot {
         // own row is ordinary: it goes inside as the folder's first child. Dropping a row at the top inside a folder is
         // a common move, so the sideways choice stays at the block's bottom only.
         guard let rawAbove, let rawAboveIndex = rows.firstIndex(of: rawAbove) else { return nil }
+        // The folder whose block just ended can take the row inside as its last child, before the climb out through
+        // its parents. Below the shut Old inside Docs, sliding right still goes inside Old.
+        if case .folder(let aboveID) = rawAbove.item, folderByID[aboveID] != nil, !blocked.contains(aboveID),
+           blockEnd(from: rawAboveIndex) == rawAboveIndex {
+            let end = blockEnd(from: rawAboveIndex)
+            let above = nearestShown(atOrBefore: end)
+            let below = nearestShown(atOrAfter: end + 1)
+            let place = folderEnd[aboveID] ?? index
+            let inside = (folderDepth[aboveID] ?? 0) + 1
+            if setIn(inside) {
+                return BoundaryLanding(level: inside, folder: aboveID, index: place, above: above, below: below)
+            }
+        }
         guard let folderID = blockEndingFolder(of: rawAbove, at: rawAboveIndex) else { return nil }
         // A row below still inside the folder is an ordinary gap, not the block's end.
         if let shownBelow, isInside(shownBelow.item, folder: folderID) { return nil }

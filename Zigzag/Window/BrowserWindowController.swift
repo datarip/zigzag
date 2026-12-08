@@ -4242,7 +4242,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             let point = root.convert(event.locationInWindow, from: nil)
             noteScrollGesture(event, inPane: root.paneIndex(at: point) ?? 0)
         }
-        if event.type == .scrollWheel, !desk.isVisible, sidebarContains(event), sidebar.handleSwipe(event) { return true }
+        if event.type == .scrollWheel, !desk.isVisible, sidebarContains(event) {
+            let handled = sidebar.handleSwipe(event)
+            // A scroll over a window that another window's drag is hovering moves its rows: read its line again.
+            sidebar.list.externalScrolled(event)
+            if handled { return true }
+        }
         if event.type == .keyDown, #available(macOS 15.4, *), !event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
            ExtensionCenter.performCommand(for: event) {
             return true

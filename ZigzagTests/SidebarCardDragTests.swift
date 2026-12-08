@@ -422,3 +422,350 @@ struct SidebarCardDragTests {
         }
     }
 }
+
+extension SidebarCardDragTests {
+    /// A pinned page carried from one window into another's Tabs section lands as a regular tab there, not as a pin.
+    @Test func aPinnedPageIntoAnotherWindowsTabsSectionBecomesATab() throws {
+        try withLibrary {
+            let tree = try makeTree()
+            let other = Library.shared.addSpace(name: "Other window").id
+            let sourceManager = TabManager(spaceID: tree.space)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            _ = targetManager.newTab(url: URL(string: "https://example.com/existing")!, spaceID: other, select: false)
+            let source = BrowserWindowController(tabManager: sourceManager, frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+            let target = BrowserWindowController(tabManager: targetManager, frame: NSRect(x: 950, y: 0, width: 900, height: 700))
+            defer { source.window?.close(); target.window?.close() }
+            source.window?.orderFront(nil)
+            target.window?.orderFront(nil)
+            let sourceList = source.sidebar.list
+            let targetList = target.sidebar.list
+            sourceList.reload(animated: false)
+            targetList.reload(animated: false)
+            sourceList.layoutSubtreeIfNeeded()
+            targetList.layoutSubtreeIfNeeded()
+
+            let row = try #require(sourceList.bookmarkRow(tree.a.id) as? InteractiveView)
+            let sourceWindow = try #require(source.window)
+            let start = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+            let down = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: start, modifierFlags: [],
+                                                       timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: sourceWindow.windowNumber, context: nil, eventNumber: 0,
+                                                       clickCount: 1, pressure: 1))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            #expect(row.onDragStart?(down) == true)
+
+            let existing = try #require(targetList.debugRows().first { $0.0.hasPrefix("tab:") }?.1)
+            let targetWindow = try #require(target.window)
+            let inTabs = NSPoint(x: existing.midX, y: existing.minY - 2)
+            let screen = targetWindow.convertPoint(toScreen: NSPoint(x: inTabs.x, y: targetWindow.frame.height - inTabs.y))
+            finger.move(to: screen)
+            finger.release(at: screen)
+            target.sidebar.layoutSubtreeIfNeeded()
+
+            #expect(targetList.debugRows().contains { $0.0 == "tab:A" }, "the pinned page is a regular tab in the other window")
+            #expect(!targetList.debugRows().contains { $0.0 == "pin:A" }, "it is not a pin there")
+            #expect(Library.shared.bookmark(tree.a.id) == nil, "it left Pinned")
+        }
+    }
+}
+
+extension SidebarCardDragTests {
+    /// A pinned tile carried into another window's Tabs section lands as a regular tab there too.
+    @Test func aPinnedTileIntoAnotherWindowsTabsSectionBecomesATab() throws {
+        try withLibrary {
+            let tree = try makeTree()
+            let f = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/f")!, title: "F", to: tree.space))
+            let other = Library.shared.addSpace(name: "Other tiled window").id
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let sourceManager = TabManager(spaceID: tree.space)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            _ = targetManager.newTab(url: URL(string: "https://example.com/existing")!, spaceID: other, select: false)
+            let source = BrowserWindowController(tabManager: sourceManager, frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+            let target = BrowserWindowController(tabManager: targetManager, frame: NSRect(x: 950, y: 0, width: 900, height: 700))
+            defer { source.window?.close(); target.window?.close() }
+            source.window?.orderFront(nil)
+            target.window?.orderFront(nil)
+            source.reloadPinnedTiles()
+            target.reloadPinnedTiles()
+            source.sidebar.layoutSubtreeIfNeeded()
+            let sourceGrid = source.sidebar.pinnedTiles
+            let targetList = target.sidebar.list
+            targetList.reload(animated: false)
+            targetList.layoutSubtreeIfNeeded()
+
+            let existing = try #require(targetList.debugRows().first { $0.0.hasPrefix("tab:") }?.1)
+            let targetWindow = try #require(target.window)
+            let inTabs = NSPoint(x: existing.midX, y: existing.minY - 2)
+            let screen = targetWindow.convertPoint(toScreen: NSPoint(x: inTabs.x, y: targetWindow.frame.height - inTabs.y))
+            _ = sourceGrid.onDragMove?(f, screen)
+            _ = sourceGrid.onDrop?(f, screen)
+            target.sidebar.layoutSubtreeIfNeeded()
+
+            #expect(targetList.debugRows().contains { $0.0 == "tab:F" }, "the pinned tile is a regular tab in the other window")
+            #expect(!targetList.debugRows().contains { $0.0 == "pin:F" }, "it is not a pin there")
+            #expect(Library.shared.bookmark(f.id) == nil, "it left Pinned")
+        }
+    }
+}
+
+extension SidebarCardDragTests {
+    /// With no tab rows in the other window, a pinned tile still goes into the Tabs section, not Pinned.
+    @Test func aPinnedTileIntoAnotherWindowsEmptyTabsSectionBecomesATab() throws {
+        try withLibrary {
+            let tree = try makeTree()
+            let f = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/f")!, title: "F", to: tree.space))
+            let other = Library.shared.addSpace(name: "Other empty tabs").id
+            let saved = SidebarView.pinnedTabsAsTiles
+            defer { SidebarView.pinnedTabsAsTiles = saved }
+            SidebarView.pinnedTabsAsTiles = true
+            let sourceManager = TabManager(spaceID: tree.space)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = BrowserWindowController(tabManager: sourceManager, frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+            let target = BrowserWindowController(tabManager: targetManager, frame: NSRect(x: 950, y: 0, width: 900, height: 700))
+            defer { source.window?.close(); target.window?.close() }
+            source.window?.orderFront(nil)
+            target.window?.orderFront(nil)
+            source.reloadPinnedTiles()
+            target.reloadPinnedTiles()
+            source.sidebar.layoutSubtreeIfNeeded()
+            let sourceGrid = source.sidebar.pinnedTiles
+            let targetList = target.sidebar.list
+            targetList.reload(animated: false)
+            targetList.layoutSubtreeIfNeeded()
+
+            let newTab = try #require(targetList.debugRows().first { $0.0 == "newtab" }?.1)
+            let targetWindow = try #require(target.window)
+            let inTabs = NSPoint(x: newTab.midX, y: newTab.maxY + 4)
+            let screen = targetWindow.convertPoint(toScreen: NSPoint(x: inTabs.x, y: targetWindow.frame.height - inTabs.y))
+            _ = sourceGrid.onDragMove?(f, screen)
+            #expect(targetList.externalDropTarget?.section == .tabs, "the target resolves the Tabs section")
+            _ = sourceGrid.onDrop?(f, screen)
+            target.sidebar.layoutSubtreeIfNeeded()
+
+            #expect(targetList.debugRows().contains { $0.0 == "tab:F" }, "the pinned tile is a regular tab there")
+            #expect(!targetList.debugRows().contains { $0.0 == "pin:F" }, "it is not a pin there")
+        }
+    }
+}
+
+extension SidebarCardDragTests {
+    /// A picked set of pinned rows into another window's Tabs section becomes regular tabs there, not pins.
+    @Test func aPickedPinnedSetIntoAnotherWindowsTabsSectionBecomesTabs() throws {
+        try withLibrary {
+            let tree = try makeTree()
+            let other = Library.shared.addSpace(name: "Other picked tabs").id
+            let sourceManager = TabManager(spaceID: tree.space)
+            let targetManager = TabManager(spaceID: other)
+            defer { sourceManager.invalidate(); targetManager.invalidate() }
+            let source = BrowserWindowController(tabManager: sourceManager, frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+            let target = BrowserWindowController(tabManager: targetManager, frame: NSRect(x: 950, y: 0, width: 900, height: 700))
+            defer { source.window?.close(); target.window?.close() }
+            source.window?.orderFront(nil)
+            target.window?.orderFront(nil)
+            let sourceList = source.sidebar.list
+            let targetList = target.sidebar.list
+            sourceList.reload(animated: false)
+            targetList.reload(animated: false)
+            sourceList.layoutSubtreeIfNeeded()
+            targetList.layoutSubtreeIfNeeded()
+
+            sourceList.mark(pins: [tree.a.id, tree.b.id])
+            #expect(sourceList.marked.count == 2)
+
+            let row = try #require(sourceList.bookmarkRow(tree.a.id) as? InteractiveView)
+            let sourceWindow = try #require(source.window)
+            let start = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+            let down = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: start, modifierFlags: [],
+                                                       timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: sourceWindow.windowNumber, context: nil, eventNumber: 0,
+                                                       clickCount: 1, pressure: 1))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            #expect(row.onDragStart?(down) == true)
+
+            // The empty Tabs section: the line under New Tab.
+            let newTab = try #require(targetList.debugRows().first { $0.0 == "newtab" }?.1)
+            let targetWindow = try #require(target.window)
+            let inTabs = NSPoint(x: newTab.midX, y: newTab.maxY + 4)
+            let screen = targetWindow.convertPoint(toScreen: NSPoint(x: inTabs.x, y: targetWindow.frame.height - inTabs.y))
+            finger.move(to: screen)
+            #expect(targetList.externalDropTarget?.section == .tabs, "the target resolves the Tabs section")
+            finger.release(at: screen)
+            target.sidebar.layoutSubtreeIfNeeded()
+
+            #expect(targetList.debugRows().contains { $0.0 == "tab:A" }, "A is a regular tab there")
+            #expect(targetList.debugRows().contains { $0.0 == "tab:B" }, "B is a regular tab there")
+            #expect(!targetList.debugRows().contains { $0.0.hasPrefix("pin:") }, "nothing is pinned there")
+            #expect(Library.shared.bookmark(tree.a.id) == nil && Library.shared.bookmark(tree.b.id) == nil, "both left Pinned")
+        }
+    }
+}
+
+extension SidebarCardDragTests {
+    /// A pinned page from another window over the gap below a shut folder slides right inside it, as a drag in one
+    /// window does. Before, the cross-window hover had no pick-up point and only offered the row's level.
+    @Test func aPinnedPageFromAnotherWindowBelowAShutFolderSetsIn() throws {
+        try withLibrary {
+            let tree = try makeTree()
+            Library.shared.setFolderOpen(tree.docs.id, false)
+            let other = Library.shared.addSpace(name: "Other carrying page").id
+            let carried = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/carried")!,
+                                                                  title: "Carried", to: other))
+            let manager = TabManager(spaceID: tree.space)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            controller.window?.orderFront(nil)
+            let list = controller.sidebar.list
+            list.reload(animated: false)
+            list.layoutSubtreeIfNeeded()
+            let frames = rows(list)
+            let docs = try #require(frames["folder:Docs"])
+            let window = try #require(controller.window)
+            let inside = screenPoint(NSPoint(x: SidebarListView.indent(depth: 2) + 2, y: docs.maxY - 1), in: window)
+            let drop = try #require(list.externalHover(at: inside, allowsPinned: true, carrying: .bookmark(carried.id)))
+            #expect(drop.folder == tree.docs.id, "sliding right goes inside the shut Docs")
+            guard case .gap(_, _, let depth) = drop.place else {
+                Issue.record("a gap, not \(drop.place)")
+                return
+            }
+            #expect(depth == 2)
+            let line = try #require(list.debugInsertionLineInWindow())
+            #expect(abs(line.minX - (docs.minX + SidebarListView.folderIndent)) <= 1, "the short line is one step in")
+        }
+    }
+
+    // MARK: The line above the carried copy
+
+    /// Three tabs in a window laid out and on screen, with the first selected.
+    private func withFlatTabs(_ body: (BrowserWindowController, [Tab]) throws -> Void) throws {
+        let space = Library.shared.spaces[0].id
+        let before = Library.shared.snapshot
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate(); Library.shared.restore(before) }
+        let tabs = (0..<3).map {
+            Tab(url: URL(string: "https://example.com/drop-line/\($0)")!, title: "L\($0)", spaceID: space)
+        }
+        manager.adopt(tabs, in: space)
+        manager.select(tabs[0])
+        let controller = window(manager)
+        defer { controller.window?.close() }
+        controller.window?.orderFront(nil)
+        controller.sidebar.list.reload(animated: false)
+        controller.sidebar.layoutSubtreeIfNeeded()
+        try body(controller, tabs)
+    }
+
+    /// Carries the row named `title` to the gap above or below `anchor`, moved `dx` across. Returns the finger, held.
+    private func hold(_ title: String, above: Bool, of anchor: String, dx: CGFloat = 0,
+                      in controller: BrowserWindowController) throws -> (finger: TouchCarry, point: NSPoint) {
+        let list = controller.sidebar.list
+        let window = try #require(controller.window)
+        let grabbed = try #require(rows(list)["tab:\(title)"])
+        let row = try #require(rows(list)["tab:\(anchor)"])
+        let y = above ? row.minY - 1 : row.maxY + 1
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        #expect(list.debugBeginDrag("tab:\(title)"), "the row starts its drag")
+        let point = NSPoint(x: grabbed.midX + dx, y: window.frame.height - y)
+        finger.move(to: point)
+        return (finger, point)
+    }
+
+    /// Carries the row named `title`, moved `dx` across and to the gap under the last tab.
+    private func holdLine(_ title: String, dx: CGFloat = 0,
+                          in controller: BrowserWindowController) throws -> (finger: TouchCarry, point: NSPoint) {
+        try hold(title, above: false, of: "L2", dx: dx, in: controller)
+    }
+
+    /// A top-level line starts at the list's left edge, on screen as in the list.
+    @Test func aTopLevelLineStartsAtTheListsLeftEdge() throws {
+        try withFlatTabs { controller, _ in
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let held = try holdLine("L0", in: controller)
+            defer { held.finger.cancel() }
+            let inList = try #require(list.debugInsertionLine)
+            #expect(inList.minX == 0, "a top-level line starts at the list's left edge")
+            let line = try #require(list.lineScreenRect)
+            let leftEdge = window.convertPoint(toScreen: list.convert(NSPoint.zero, to: nil)).x
+            #expect(abs(line.minX - leftEdge) <= 1)
+        }
+    }
+
+    /// A line set in a level keeps the list's own indent on screen, whatever the window's origin.
+    @Test func aLineDeeperThanTheListStillShows() throws {
+        try withFlatTabs { controller, _ in
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let held = try holdLine("L0", dx: SidebarListView.folderIndent, in: controller)
+            defer { held.finger.cancel() }
+            let inList = try #require(list.debugInsertionLine)
+            #expect(inList.minX > 0, "the line is set in a level: \(inList)")
+            let onScreen = window.convertToScreen(list.convert(inList, to: nil))
+            let line = try #require(list.lineScreenRect)
+            #expect(abs(line.minX - onScreen.minX) <= 1)
+        }
+    }
+
+    /// The card's top sits at the cursor from the first frame, before any line shows.
+    @Test func theCardTopSitsAtTheCursor() throws {
+        try withFlatTabs { controller, _ in
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let row = try #require(rows(list)["tab:L0"])
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            #expect(list.debugBeginDrag("tab:L0"), "the row starts its drag")
+            defer { finger.cancel() }
+            let card = try #require(list.debugCarriedCardFrame)
+            let pointer = window.convertPoint(toScreen: NSPoint(x: row.midX, y: window.frame.height - row.midY))
+            #expect(abs(card.maxY - pointer.y) <= 2, "the card's top is at the cursor, card \(card) pointer \(pointer)")
+        }
+    }
+
+    /// The line's left edge shows at the top level and one level in, with the card to its right.
+    @Test func theLineLeftEdgeShowsAtEveryLevel() throws {
+        try withFlatTabs { controller, _ in
+            let list = controller.sidebar.list
+            let top = try holdLine("L0", in: controller)
+            let topLine = try #require(list.lineScreenRect, "the top-level line shows")
+            let topCard = try #require(list.debugCarriedCardFrame)
+            #expect(topCard.minX - topLine.minX >= 40, "top: card \(topCard) line \(topLine)")
+            top.finger.cancel()
+            let nested = try holdLine("L0", dx: SidebarListView.folderIndent, in: controller)
+            defer { nested.finger.cancel() }
+            let nestedLine = try #require(list.lineScreenRect, "the set-in line shows")
+            let nestedCard = try #require(list.debugCarriedCardFrame)
+            #expect(nestedCard.minX - nestedLine.minX >= 40, "nested: card \(nestedCard) line \(nestedLine)")
+        }
+    }
+
+    /// The lead never changes as the line moves, so the card moves at the pointer's own step with no side switch.
+    @Test func theLeadNeverChangesDuringTheDrag() throws {
+        try withFlatTabs { controller, _ in
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let held = try holdLine("L0", in: controller)
+            defer { held.finger.cancel() }
+            let first = try #require(list.debugLead)
+            let before = try #require(list.debugCarriedCardFrame)
+            let aboveL1 = try #require(rows(list)["tab:L1"])
+            let point = NSPoint(x: aboveL1.midX, y: window.frame.height - (aboveL1.maxY + 1))
+            held.finger.move(to: point)
+            let second = try #require(list.debugLead)
+            #expect(abs(second - first) <= 0.5, "the lead stays put, was \(first) now \(second)")
+            let pointer = window.convertPoint(toScreen: point)
+            let after = try #require(list.debugCarriedCardFrame)
+            let moved = window.convertPoint(toScreen: held.point).y - pointer.y
+            #expect(abs((before.midY - after.midY) - moved) <= 1, "the card moved with the pointer")
+        }
+    }
+
+}

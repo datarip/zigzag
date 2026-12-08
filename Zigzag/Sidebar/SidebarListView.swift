@@ -379,6 +379,12 @@ final class SidebarListView: NSView {
     private var springFolderID: UUID?
     /// The last pointer position in the list, for re-resolving after a folder opens under it.
     private var lastDragPoint: NSPoint?
+    /// The same pointer in the window, which stays put when the list scrolls under it. A wheel or trackpad scroll
+    /// moves the list and reads the drop again here.
+    private var lastDragWindowPoint: NSPoint?
+    /// Wheel input has the tree: the edge's own scroll waits this long after the last step before taking over again.
+    private var scrollQuietUntil: CFTimeInterval = 0
+    private var scrollQuietWork: DispatchWorkItem?
     private var wasOverFavorites = false
     /// How long a drag rests on a folder before its fill shows. The drop target is immediate for the landing; only
     /// the fill waits, so a fast sweep crosses a column of folders without leaving a row lit behind it.
@@ -1284,21 +1290,16 @@ final class SidebarListView: NSView {
                 }
                 self.delegate?.listSetFolderOpen(id, true)
                 // The list leaves a library change alone while a drag runs, so it is rebuilt here: the folder's
-                // children show, and the target is resolved again at the pointer.
-                self.refreshDuringDrag()
-                if let point = self.lastDragPoint, var live = self.drag,
-                   let drop = live.snapshot.drop(at: point) {
-                    live.drop = drop
-                    live.targetSection = drop.section
-                    live.targetIndex = drop.index
-                    live.folderTarget = nil
-                    live.groupTarget = nil
-                    self.drag = live
-                    self.showFolderTarget(nil)
-                    self.placeLine()
-                } else if let last = self.lastExternalHover {
-                    self.externalHover(at: last.point, allowsPinned: last.allowsPinned, carrying: last.carrying,
-                                       closingAutoOpened: false)
+                // children show, and the target is resolved again at the pointer. A scroll re-resolves through the
+                // same path.
+                if let point = self.lastDragWindowPoint {
+                    self.refreshDrag(at: self.convert(point, from: nil))
+                } else {
+                    self.refreshDuringDrag()
+                    if let last = self.lastExternalHover {
+                        self.externalHover(at: last.point, allowsPinned: last.allowsPinned, carrying: last.carrying,
+                                           closingAutoOpened: false)
+                    }
                 }
             }
         }
@@ -1401,8 +1402,9 @@ final class SidebarListView: NSView {
         closeFolders(closing)
     }
 
-    /// Rebuilds the list after a folder closed under the drag, then reads the target at the pointer again.
-    private func refreshDragAfterAutoClose(at point: NSPoint) {
+    /// Rebuilds the list after a folder opened or closed, or a scroll moved it under the pointer, then reads the
+    /// target at the pointer again. The folder-open path, the folder-close path and the wheel all come through here.
+    private func refreshDrag(at point: NSPoint) {
         refreshDuringDrag()
         guard var live = drag else { return }
         let target = resolved(at: point, dragging: live)
@@ -2527,7 +2529,14 @@ final class SidebarListView: NSView {
     /// Where the tabs start: the line above them. A page or tab below it is among the tabs; above it, among the pinned
     /// rows. With no pinned section at all, the tabs start at the top.
     private var tabsBoundary: CGFloat {
-        shownLayout.first { $0.0 == .separator || $0.0 == .newTab }?.1.midY ?? .infinity
+        // The Tabs label, when there is one, is the line above the section. With no tab rows the section is the New Tab
+        // row alone, and its top gap is still Tabs: a pinned page dropped there becomes a tab, not a pin.
+        if let separator = shownLayout.first(where: { $0.0 == .separator }) { return separator.1.midY }
+        if let firstTab = shownLayout.first(where: { Self.isTabSlot($0.0) }) { return firstTab.1.minY - Tokens.Sidebar.rowGap }
+        // With no tab rows, the New Tab row is split: its top half is the empty Pinned's line under the name, and its
+        // bottom half is still the empty Tabs section.
+        if let newTab = shownLayout.first(where: { $0.0 == .newTab }) { return newTab.1.midY }
+        return .infinity
     }
 
     /// The pinned drop a pointer resolves to, against the snapshot built for the drag. Nil when the pointer is among the
@@ -2772,7 +2781,11 @@ final class SidebarListView: NSView {
                 // A tab from another window has no pick-up point here, so its level follows the pointer's own place in the
             // list: the line is drawn where the pointer is set in, as a drag from this window draws it (#R11). A card
             // keeps the row rule, as it always had.
-            if let drop = pinned.drop(at: local, pointerLevel: tabCarried || folderCarried),
+            // From another window there is no pick-up point here, so the pointer's own place picks the boundary
+            // level, as it does for a tab or folder. Without it a pinned page below a shut folder never sets in. A
+            // favorite card keeps the row rule.
+            let favoriteCarried: Bool = if case .bookmark(let id) = carrying { Library.shared.isFavorite(id) } else { false }
+            if let drop = pinned.drop(at: local, pointerLevel: !favoriteCarried),
                drop.folder.map({ Library.shared.folder($0)?.live == nil }) ?? true {
                     resolved = drop
                     pinnedSnapshot = pinned
@@ -2932,6 +2945,8 @@ final class SidebarListView: NSView {
         drag?.pinnable = Self.pinnable(together, in: manager)
         // Where it was picked up is the first place it resolves to, so letting go without moving changes nothing.
         let point = convert(event.locationInWindow, from: nil)
+        lastDragWindowPoint = event.locationInWindow
+        lastDragPoint = point
         // Where it was picked up, and how far in it sat: the two boundary gaps read them.
         drag?.grabX = point.x
         drag?.grabDepth = rowDepth[item] ?? 0
@@ -3357,6 +3372,44 @@ final class SidebarListView: NSView {
         return out.joined(separator: " ")
     }
 
+    /// Picks up the row named as `debugRows` names it, at its middle, as a press does, without the mouse loop. A test
+    /// sets `TouchCarry.starting` first so the drag returns at once. Returns whether it started.
+    @discardableResult
+    func debugBeginDrag(_ title: String) -> Bool {
+        guard let window, let named = debugRows().first(where: { $0.0 == title || $0.0.hasSuffix(":" + title) }),
+              let entry = rows.first(where: { entry in
+                  let view = entry.value
+                  guard view.window === window, !view.isHidden else { return false }
+                  return view.convert(view.bounds, to: nil).flippedIn(window) == named.1
+              }) else { return false }
+        let frame = named.1
+        let point = NSPoint(x: frame.midX, y: window.frame.height - frame.midY)
+        guard let down = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                             timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                             clickCount: 1, pressure: 1) else { return false }
+        return beginDrag(entry.key, view: entry.value, event: down)
+    }
+
+    /// Feeds the held drag a wheel or trackpad step, as the wheel would at the pointer's last place.
+    func debugDragScroll(by delta: CGFloat) { dragScrolled(by: delta) }
+
+    /// Where the list's clip is scrolled to, for a test that the tree moved.
+    func debugDragClipOffset() -> CGFloat? { enclosingScrollView?.contentView.bounds.origin.y }
+
+    /// The drop the held drag resolved, and the line it draws: the same `SidebarDrop` the release will read.
+    func debugDragDropIndex() -> Int? { drag?.drop?.index }
+    func debugDragSection() -> String? {
+        drag?.targetSection.map { $0 == .bookmarks ? "bookmarks" : "tabs" }
+    }
+    func debugDragLine() -> NSPoint? {
+        guard let drag, let drop = drag.drop else { return nil }
+        let line = drop.section == .tabs
+            ? drag.tabSnapshot.line(for: drop, rowGap: rowGap)
+            : drag.snapshot.line(for: drop, rowGap: rowGap)
+        return line.map { NSPoint(x: $0.y, y: CGFloat($0.depth)) }
+    }
+
     #endif
 
     private weak var externalTarget: SidebarListView?
@@ -3414,8 +3467,15 @@ final class SidebarListView: NSView {
     }
 
     private func dragMoved(to event: NSEvent) {
+        // A wheel or trackpad step moves the list under the pointer, not the pointer. It has its own path.
+        if event.type == .scrollWheel {
+            dragScrolled(event)
+            return
+        }
         guard var drag, let window else { return }
         clearRowHover()
+        lastDragWindowPoint = event.locationInWindow
+        let wheelRecent = CACurrentMediaTime() < scrollQuietUntil
         moveTick &+= 1
         #if DEBUG
         let moveStarted = CACurrentMediaTime(), moveStartedCPU = SidebarDragTiming.threadTime()
@@ -3460,6 +3520,13 @@ final class SidebarListView: NSView {
                 drag.externalFavoriteDrop = target
                 self.drag?.externalDrop = target
                 self.drag?.externalFavoriteDrop = target
+                // Near the target's top or bottom, this move also scrolls that window and reads its line again.
+                if let moved = list.externalEdgeScroll(at: mouse) {
+                    drag.externalDrop = moved
+                    drag.externalFavoriteDrop = moved
+                    self.drag?.externalDrop = moved
+                    self.drag?.externalFavoriteDrop = moved
+                }
             }
         } else if externalTarget != nil || drag.externalFavorite != nil {
             externalTarget?.externalHover(at: nil)
@@ -3496,10 +3563,18 @@ final class SidebarListView: NSView {
         // The folders the pointer keeps open, and where to read the target again if a folder has to close.
         var autoClose: (point: NSPoint?, keep: Set<UUID>) = (nil, [])
         if let (_, list) = hit, list === self, !overFavorites {
-            autoscroll(with: event)
-            let point = convert(windowPoint, from: nil)
+            if !wheelRecent { autoscroll(with: event) }
+            var point = convert(windowPoint, from: nil)
             if drag.leftList { drag.grabX = point.x; drag.leftList = false }
-            scrollDuringDrag(at: point)
+            if !wheelRecent {
+                // The edge's step moves the tree under the pointer. Read the point and the rows again after it, or the
+                // move aims at the row that was there before the list moved.
+                if scrollDuringDrag(at: point) {
+                    point = convert(windowPoint, from: nil)
+                    refreshDragSnapshots()
+                    if let refreshed = self.drag { drag = refreshed }
+                }
+            }
             lastDragPoint = point
             drag.pointX = point.x
             // One target for the pointer: a folder row's middle takes the drop whole, a tab row's offers a split, and
@@ -3614,11 +3689,151 @@ final class SidebarListView: NSView {
         let mayClose = targetChanged || autoClose.point == nil
         if mayClose, closeAutoOpenedFolders(keeping: autoClose.keep) {
             if let point = autoClose.point {
-                refreshDragAfterAutoClose(at: point)
+                refreshDrag(at: point)
             } else {
                 refreshDuringDrag()
             }
         }
+    }
+
+    /// A wheel or trackpad step during a drag: the list moves under the pointer by that much, and the line and the
+    /// drop are read again where the pointer now sits. The pointer and the carried copy stay put.
+    private func dragScrolled(_ event: NSEvent) {
+        dragScrolled(by: DragScroll.step(for: event))
+    }
+
+    private func dragScrolled(by delta: CGFloat) {
+        guard delta != 0, let window, var drag else { return }
+        let windowPoint = lastDragWindowPoint ?? window.mouseLocationOutsideOfEventStream
+        // Over another window's sidebar, the wheel scrolls that window's list or grid, and its line follows.
+        let mouse = window.convertPoint(toScreen: windowPoint)
+        if let (_, list) = Self.list(at: mouse), list !== self {
+            if let moved = list.externalScroll(by: delta) {
+                drag.externalDrop = moved
+                drag.externalFavoriteDrop = moved
+                self.drag?.externalDrop = moved
+                self.drag?.externalFavoriteDrop = moved
+            }
+            cancelEdgeAutoscroll()
+            return
+        }
+        // The cards are their own scroll view and their own drop target: over them the wheel scrolls that grid, and
+        // the list underneath does not move.
+        let carrying = splitSide(of: drag.item)
+        let overCards = delegate?.listDragOverFavorites(at: windowPoint, carrying: carrying) ?? false
+        if overCards || favoritesGrid(at: windowPoint) != nil {
+            if let grid = favoritesGrid(at: windowPoint) { scrollGrid(grid, by: delta) }
+            if overCards { _ = delegate?.listDragOverFavorites(at: windowPoint, carrying: carrying) }
+            cancelEdgeAutoscroll()
+            return
+        }
+        guard let scroll = enclosingScrollView else { return }
+        let clip = scroll.contentView
+        let limit = max(0, bounds.height - clip.bounds.height)
+        let y = DragScroll.offset(current: clip.bounds.origin.y, delta: delta, limit: limit)
+        guard y != clip.bounds.origin.y else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+        scroll.reflectScrolledClipView(clip)
+        cancelEdgeAutoscroll()
+        let point = convert(windowPoint, from: nil)
+        lastDragPoint = point
+        refreshDrag(at: point)
+    }
+
+    /// The cards' grid under a window point, this window's favorites or the pinned tiles below them: the two are one
+    /// scroll view, and either takes the wheel away from the list.
+    private func favoritesGrid(at windowPoint: NSPoint) -> FavoritesView? {
+        guard let window, let controller = window.windowController as? BrowserWindowController else { return nil }
+        for sidebar in [controller.sidebar, controller.edgeSidebar].compactMap({ $0 }) {
+            for grid in [sidebar.favorites, sidebar.pinnedTiles] {
+                guard grid.window === window, !grid.isHiddenOrHasHiddenAncestor else { continue }
+                // The grid's own part of its scroll view: the favorites' row above the pinned tiles, or the tiles'
+                // own rows. A point anywhere else is the list's.
+                let shown = grid.convert(grid.visibleRect.intersection(grid.ownArea), to: nil)
+                if shown.contains(windowPoint) { return grid }
+            }
+        }
+        return nil
+    }
+
+    /// A step of the cards' own scroll view, which starts a little above its first row for a corner ×.
+    private func scrollGrid(_ grid: FavoritesView, by delta: CGFloat) {
+        guard let scroll = grid.enclosingScrollView else { return }
+        let clip = scroll.contentView
+        let top = scroll.contentInsets.top
+        let limit = max(-top, (scroll.documentView ?? grid).bounds.height - clip.bounds.height)
+        let y = min(max(clip.bounds.origin.y - delta, -top), limit)
+        guard abs(y - clip.bounds.origin.y) > 0.01 else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    /// Wheel input wins over the edge's own scroll while it is coming. After 0.3 seconds of quiet the edge takes over
+    /// again if the pointer is still near it.
+    private func cancelEdgeAutoscroll() {
+        scrollQuietWork?.cancel()
+        scrollQuietUntil = CACurrentMediaTime() + 0.3
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.scrollQuietUntil = 0
+                guard self.drag != nil, let windowPoint = self.lastDragWindowPoint else { return }
+                let point = self.convert(windowPoint, from: nil)
+                if self.scrollDuringDrag(at: point) {
+                    self.lastDragPoint = point
+                    self.refreshDrag(at: point)
+                }
+            }
+        }
+        scrollQuietWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    /// After a cross-window scroll the target window's own scroll view has moved. Its line is read again at the
+    /// pointer, and the window carrying the row reads that same drop at the release.
+    func externalScrolled(_ event: NSEvent) {
+        guard drag == nil, DragScroll.step(for: event) != 0, let last = lastExternalHover, let point = last.point else { return }
+        // The scroll view moves after this event; the line is read once it has.
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.drag == nil else { return }
+                self.externalHover(at: point, allowsPinned: last.allowsPinned, carrying: last.carrying,
+                                   closingAutoOpened: false)
+            }
+        }
+    }
+
+    /// A wheel or trackpad step from a drag in another window: this window's list or card grid scrolls by it, and its
+    /// line is read again at the pointer. Returns the drop, so the carrying window reads the same one at the release.
+    @discardableResult
+    func externalScroll(by delta: CGFloat) -> SidebarDrop? {
+        guard drag == nil, delta != 0, let last = lastExternalHover, let point = last.point, let window else { return nil }
+        let windowPoint = window.convertPoint(fromScreen: point)
+        if let grid = favoritesGrid(at: windowPoint) {
+            scrollGrid(grid, by: delta)
+        } else if let scroll = enclosingScrollView {
+            let clip = scroll.contentView
+            let limit = max(0, bounds.height - clip.bounds.height)
+            let y = DragScroll.offset(current: clip.bounds.origin.y, delta: delta, limit: limit)
+            guard y != clip.bounds.origin.y else { return nil }
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+            scroll.reflectScrolledClipView(clip)
+        } else {
+            return nil
+        }
+        return externalHover(at: point, allowsPinned: last.allowsPinned, carrying: last.carrying, closingAutoOpened: false)
+    }
+
+    /// A drag in another window near this window's top or bottom: this list takes a step, and its line follows the
+    /// pointer. Nil when the pointer is not near an edge, or when it is over a card grid.
+    func externalEdgeScroll(at screenPoint: NSPoint) -> SidebarDrop? {
+        guard drag == nil, let window, let last = lastExternalHover else { return nil }
+        let windowPoint = window.convertPoint(fromScreen: screenPoint)
+        guard favoritesGrid(at: windowPoint) == nil else { return nil }
+        let point = convert(windowPoint, from: nil)
+        guard scrollDuringDrag(at: point) else { return nil }
+        return externalHover(at: screenPoint, allowsPinned: last.allowsPinned, carrying: last.carrying,
+                             closingAutoOpened: false)
     }
 
     /// Ends a drag: let go at a point on screen, or called off with Esc (nil), changing nothing. The copy lands on
@@ -3637,6 +3852,10 @@ final class SidebarListView: NSView {
         springFolder = nil
         springFolderID = nil
         lastDragPoint = nil
+        lastDragWindowPoint = nil
+        scrollQuietWork?.cancel()
+        scrollQuietWork = nil
+        scrollQuietUntil = 0
         carryToEdge(at: nil)
         splitWork?.cancel()
         splitCandidate = nil
@@ -3685,27 +3904,49 @@ final class SidebarListView: NSView {
 
     /// Drags the list along while the pointer comes near its top or bottom, before AppKit's own edge scroll starts: by
     /// the space's name the list is already moving, so the top of Pinned is easy to reach in a crowded section.
-    private func scrollDuringDrag(at point: NSPoint) {
-        guard let scroll = enclosingScrollView else { return }
+    /// The edge scroll would move the row a held drag aims at, so it runs only in the margin clear of the rows.
+    /// Whether it moved.
+    @discardableResult
+    private func scrollDuringDrag(at point: NSPoint) -> Bool {
+        guard let scroll = enclosingScrollView else { return false }
+        // A row is a place to land, not a margin. A held drag on it must not have the list slide out from under it.
+        guard rowUnder(point) == nil else { return false }
         let clip = scroll.contentView
         let visible = convert(clip.bounds, from: clip)
         let near: CGFloat = 44, step: CGFloat = 7
         let top = point.y < visible.minY + near
         let bottom = point.y > visible.maxY - near
-        guard top || bottom else { return }
+        guard top || bottom else { return false }
         let limit = max(0, bounds.height - visible.height)
         let y = max(0, min(clip.bounds.origin.y + (top ? -step : step), limit))
-        guard abs(y - clip.bounds.origin.y) > 0.01 else { return }
+        guard abs(y - clip.bounds.origin.y) > 0.01 else { return false }
         clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
         scroll.reflectScrolledClipView(clip)
+        return true
     }
 
+    /// The content row under a point in the list, when a drop can land on it: a pinned page or folder, a tab or a
+    /// group. The space's name, the Tabs label, New Tab and the gaps between rows are not rows to land on.
+    private func rowUnder(_ point: NSPoint) -> SidebarItem? {
+        for (item, view) in rows where !view.isHiddenOrHasHiddenAncestor {
+            switch item {
+            case .bookmark, .folder, .tab, .tabGroup:
+                if view.frame.contains(point) { return item }
+            default:
+                continue
+            }
+        }
+        return nil
+    }
     private func drop(_ drag: DragState, at mouse: NSPoint, into external: SidebarListView?) -> NSView? {
         guard let manager else { return nil }
         // Whatever it's over has had its say once the drop is done: nothing stays lit for it.
         defer { delegate?.listDragEnded() }
         // The pinned place the pointer resolved to, made once for this drop: its index and folder are used exactly.
         let pinned = drag.drop
+        // A picked set or a tab lands where the target window's line shows. One pinned page keeps the carrying
+        // window's last pointer target below, so its landing does not change under it.
+        let externalLanding = external?.externalDropTarget ?? drag.externalFavoriteDrop ?? drag.externalDrop
         // Whole tab group (#209) carried: its tabs move with it.
         let groupID: UUID? = if case .tabGroup(let id) = drag.item { id } else { nil }
         let groupTabs = groupID.map(manager.tabs(inGroup:)) ?? []
@@ -3716,7 +3957,7 @@ final class SidebarListView: NSView {
         // This reads the release point directly, before any row offer can take the drop.
         let pickedForWindow = marked.count > 1 && marked.contains(drag.item) ? marked : drag.together
         let pinnedOnlyForWindow = pickedForWindow.allSatisfy { if case .tab = $0 { false } else { true } }
-        if pinnedOnlyForWindow, pickedForWindow.count > 1,
+        if pinnedOnlyForWindow, pickedForWindow.count > 1, externalLanding?.section != .tabs,
            let (controller, list) = Self.list(at: mouse), list !== self,
            controller.tabManager !== manager,
            let source = window?.windowController as? BrowserWindowController,
@@ -3800,7 +4041,7 @@ final class SidebarListView: NSView {
         zzDragLog("drop item=\(drag.item) marked=\(marked.count) together=\(drag.together.count) picked=\(picked.count) section=\(drag.targetSection.map(String.init(describing:)) ?? "nil")")
         #endif
         let folderItem = if case .folder = drag.item { true } else { false }
-        if let externalList = external, let target = drag.externalFavoriteDrop ?? drag.externalDrop,
+        if let externalList = external, let target = externalLanding,
            let controller = externalList.window?.windowController as? BrowserWindowController,
            controller.tabManager !== manager,
            let source = window?.windowController as? BrowserWindowController {
@@ -3831,9 +4072,9 @@ final class SidebarListView: NSView {
         // set still has a place, this space's Pinned. It moves there even when the hover produced no drop.
         let pinnedOnly = picked.allSatisfy { if case .tab = $0 { false } else { true } }
         #if DEBUG
-        zzDragLog("fallback ext=\(external != nil) hit=\(Self.list(at: mouse) != nil) dropNil=\(drag.externalDrop == nil) picked=\(picked.count) pinnedOnly=\(pinnedOnly)")
+        zzDragLog("fallback ext=\(external != nil) hit=\(Self.list(at: mouse) != nil) dropNil=\(externalLanding == nil) picked=\(picked.count) pinnedOnly=\(pinnedOnly)")
         #endif
-        if drag.externalDrop == nil, picked.count > 1, pinnedOnly,
+        if externalLanding == nil, picked.count > 1, pinnedOnly,
            let externalList = external ?? Self.list(at: mouse)?.1,
            let controller = externalList.window?.windowController as? BrowserWindowController,
            controller.tabManager !== manager,
@@ -4074,13 +4315,20 @@ final class SidebarListView: NSView {
             return
         }
         // The list has changed under the drag, so its rows, order and maps are made again, and the target with them.
-        self.drag?.snapshot = dragSnapshot(carrying: drag.item, carried: drag.carried)
-        self.drag?.tabSnapshot = tabSnapshot(carrying: drag.item, carried: drag.carried)
+        refreshDragSnapshots()
         self.drag?.drop = nil
         self.drag?.targetSection = nil
         self.drag?.folderTarget = nil
         self.drag?.groupTarget = nil
         showFolderTarget(nil)
         hideLine()
+    }
+
+    /// The rows, order and tree a drag resolves against, made again after the list moved under the pointer. A scroll
+    /// moves which row the window point is over, so the target is read from the new place.
+    private func refreshDragSnapshots() {
+        guard let drag else { return }
+        self.drag?.snapshot = dragSnapshot(carrying: drag.item, carried: drag.carried)
+        self.drag?.tabSnapshot = tabSnapshot(carrying: drag.item, carried: drag.carried)
     }
 }
