@@ -5756,6 +5756,21 @@ extension BrowserWindowController: SidebarDelegate {
         pageChange(SavePath.unsaveName) { [tabManager] in tabManager.unbookmark(bookmarkID, toIndex: index) }
     }
 
+    /// A tab and the tabs under it, pinned as separate pages at the line's place: the tab itself, then the ones nested
+    /// under it, in order. A folder the line showed takes them all. One change.
+    func listPinTabs(_ pages: [Tab], at drop: SidebarDrop, in spaceID: UUID) {
+        guard let first = pages.first else { return }
+        pageChange(SavePath.saveName) { [tabManager] in
+            guard first.bookmarkID == nil else { return }
+            tabManager.bookmarkTab(first, at: nil, in: spaceID, keepingGroup: false)
+            guard let firstMark = first.bookmarkID else { return }
+            let rest = pages.dropFirst().filter { $0.bookmarkID == nil }
+            tabManager.bookmarkPages(Array(rest), at: nil, in: spaceID)
+            let marks = pages.compactMap(\.bookmarkID)
+            _ = Library.shared.movePicked(marks.map { .bookmark($0) }, around: .bookmark(firstMark), to: drop, in: spaceID)
+        }
+    }
+
     /// A tab dropped on a pinned page: the two become one pinned split where the pinned page is, open side by side.
     func listPinSplit(_ tab: Tab, onto bookmarkID: UUID, tabOnRight: Bool) {
         guard !tabManager.isPrivate, tabManager.canPin(tab, keepingGroup: false) else { return }
@@ -6038,12 +6053,17 @@ extension BrowserWindowController: SidebarDelegate {
                     pinned.append(item)
                 case .tab(let id):
                     guard let tab = tabManager.tab(with: id) else { continue }
+                    // The tabs nested under it come along, right after it.
+                    let nested = tabManager.nestedTabs(under: tab)
                     if tab.spaceID != spaceID { tabManager.moveTabToSpace(tab, spaceID: spaceID, at: 0) }
                     if tab.bookmarkID == nil { tabManager.bookmarkTab(tab, at: Int.max, in: spaceID, keepingGroup: false) }
                     guard let bookmarkID = tab.bookmarkID else { continue }
                     let row = SidebarItem.bookmark(bookmarkID)
                     pinned.append(row)
                     if item == dragged { primary = row }
+                    let rest = nested.filter { $0.bookmarkID == nil }
+                    tabManager.bookmarkPages(rest, at: nil, in: spaceID)
+                    pinned += rest.compactMap(\.bookmarkID).map { .bookmark($0) }
                 case .tabGroup(let id):
                     // A picked group pins as one folder, and the place transaction moves it with the rest.
                     guard tabManager.group(id) != nil,
@@ -6888,26 +6908,19 @@ extension BrowserWindowController: SidebarDelegate {
 
     /// A tab from another window dropped among this window's pinned rows: it becomes a pinned page here, at the gap or
     /// in the folder the line showed. This window comes forward, and one undo takes the pin back.
-    func listPinTabToWindow(_ tab: Tab, from source: BrowserWindowController, at drop: SidebarDrop) -> NSView? {
-        guard !tabManager.isPrivate, !source.tabManager.isPrivate,
+    func listPinTabToWindow(_ tabs: [Tab], from source: BrowserWindowController, at drop: SidebarDrop) -> NSView? {
+        guard let tab = tabs.first, !tabManager.isPrivate, !source.tabManager.isPrivate,
               tabManager.canPin(tab, keepingGroup: false) else { return nil }
         let space = tabManager.currentSpaceID
         let sourceSpace = tab.spaceID
         window?.makeKeyAndOrderFront(nil)
-        // The profile question comes before the tab leaves its window. Moving it first changed its home profile, so
-        // the question could see no crossing and never appear.
-        confirmProfileCrossing([tab], from: sourceSpace, to: space) { [weak self] in
+        // The profile question comes before the tabs leave their window. Moving them first changed their home profile,
+        // so the question could see no crossing and never appear.
+        confirmProfileCrossing(tabs, count: tabs.count, from: sourceSpace, to: space) { [weak self] in
             guard let self else { return }
-            // Another window's own list: the tab comes here first, then pins. Shared windows already have it.
-            if self.tabManager.tab(with: tab.id) !== tab { source.move([tab], to: self, at: 0) }
-            self.pageChange(String(localized: "Pin Tab", comment: "Undo action name, shown in the Edit menu as Undo Pin Tab.")) {
-                self.tabManager.bookmarkTab(tab, at: drop.index, in: space, keepingGroup: false)
-                guard let bookmarkID = tab.bookmarkID else { return }
-                if drop.folder != nil {
-                    // The one place transaction puts it in the folder and the folders beside it in their order.
-                    _ = Library.shared.movePinned(.bookmark(bookmarkID), to: drop, in: space)
-                }
-            }
+            // Another window's own list: the tabs come here first, then pin. Shared windows already have them.
+            if self.tabManager.tab(with: tab.id) !== tab { source.move(tabs, to: self, at: 0) }
+            self.listPinTabs(tabs, at: drop, in: space)
         }
         guard let bookmarkID = tab.bookmarkID else { return nil }
         return sidebar.list.row(forBookmark: bookmarkID)

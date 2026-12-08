@@ -84,6 +84,8 @@ protocol SidebarListDelegate: AnyObject {
     /// tabs under a picked one that weren't picked stay behind, one level up.
     func listMovePicked(_ tabs: [Tab], around dragged: Tab, to index: Int, in spaceID: UUID, parent: UUID?, group: UUID?)
     func listBookmark(_ tab: Tab, at index: Int, in spaceID: UUID)
+    /// A tab and the tabs nested under it, pinned in order at the line's place.
+    func listPinTabs(_ pages: [Tab], at drop: SidebarDrop, in spaceID: UUID)
     /// `parent`: the new parent among nested tabs; `group`: the target tab group.
     func listUnbookmark(_ bookmarkID: UUID, to index: Int, under parent: UUID?, group: UUID?)
     /// Folds away, or shows again, the tabs nested under a tab.
@@ -166,6 +168,11 @@ extension SidebarListDelegate {
         listMove(dragged, to: index, in: spaceID, nesting: .under(parent), grouping: .into(group))
     }
     func listUnbookmark(_ bookmarkID: UUID, to index: Int) { listUnbookmark(bookmarkID, to: index, under: nil, group: nil) }
+    /// A host that pins only pages has no nesting of its own to carry: the tab alone goes in.
+    func listPinTabs(_ pages: [Tab], at drop: SidebarDrop, in spaceID: UUID) {
+        guard let first = pages.first else { return }
+        listBookmark(first, at: drop.index, in: spaceID)
+    }
     func listMenu(for item: SidebarItem, page: Tab?) -> NSMenu? { listMenu(for: item) }
     func listShowProfiles() {}
     func listHoverFolder(_ id: UUID?, row: NSView?) {}
@@ -4531,7 +4538,8 @@ final class SidebarListView: NSView {
                 return controller.listMovePickedToWindow(picked, around: drag.item, to: target, from: source)
             }
             if target.section == .bookmarks, let tab {
-                return controller.listPinTabToWindow(tab, from: source, at: target)
+                // The tab and every tab nested under it, in list order: they all come over and pin.
+                return controller.listPinTabToWindow(tabs, from: source, at: target)
             }
             if target.section == .tabs, let tab {
                 // The line's group and parent are the drop's own: a tab dropped inside a group joins it, and one
@@ -4664,8 +4672,15 @@ final class SidebarListView: NSView {
             case (.tab, .bookmarks):
                 if let tab, let pinned {
                     let index = pinned.index
+                    // The tabs nested under it come along, unless the tab pins whole as a group or a split.
+                    let nested = manager.nestedTabs(under: tab)
+                    let pinsWhole = manager.pinsGroup(tab) || manager.pinsSplit(tab)
                     delegate?.listAsOne(SavePath.saveName) { [weak self] in
                         if tab.spaceID != space { self?.delegate?.listMove(tab, to: 0, in: space) }
+                        if !nested.isEmpty, !pinsWhole {
+                            self?.delegate?.listPinTabs([tab] + nested, at: pinned, in: space)
+                            return
+                        }
                         self?.delegate?.listBookmark(tab, at: index, in: space)
                         // Among a folder's pages: into that folder.
                         if let folder = pinned.folder, let bookmarkID = tab.bookmarkID {

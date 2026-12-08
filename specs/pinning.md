@@ -203,6 +203,19 @@
   Test: SidebarDeleteKeyTests.commandDeleteDeletesASinglePickedCard
 - Unpin a page of a pinned group → the whole group comes back as a group of tabs.
   Test: PinnedGroupTests.pinningAGroupOfTabsKeepsItWholeAsOneFolder
+- Unpin a pinned page, a pinned folder or a pinned split → each tab that comes back keeps its pin's name through the page load, capitalisation and wording and all; a tab already open keeps its own name.
+  Test: PinTitleTests.aPinTurnedIntoATabKeepsItsNameAfterThePageLoads
+  Test: PinTitleTests.aPinnedFolderMovedToTabsKeepsEveryPageName
+  Test: PinTitleTests.aPinnedSplitKeepsBothPageNames
+  Test: PinTitleTests.aPinNameIsNotPutOnATabThatIsAlreadyOpen
+  Test: PinTitleTests.anOpenPinKeepsItsNameWhenItBecomesATab
+- Use Page Title in a tab carrying a pin's name → the page's own title, and the item goes once there's a name to take back; renaming the tab to nothing does the same.
+  Test: PinTitleTests.usePageTitleClearsTheCarriedPinName
+  Test: PinTitleTests.renamingTheTabToNothingBringsThePageTitleBack
+- Undo after an unpin → the pin back with its name; a relaunch and ⇧⌘T keep the carried name.
+  Test: PinTitleTests.undoRestoresThePinAndItsName
+  Test: PinTitleTests.aRelaunchKeepsTheCarriedPinName
+  Test: PinTitleTests.aReopenedTabKeepsTheCarriedPinName
 - The pinned section folded with the chevron by the space's name → only the pinned pages that are open and the page you're on show, each under the folders on its way; one asleep or not loaded since Zigzag reopened doesn't.
   Test: PinnedGroupTests.foldedPinsShowOpenPagesUnderTheirFolders
   Test: PinnedGroupTests.aFoldedSectionShowsNoPinThatIsntLoaded

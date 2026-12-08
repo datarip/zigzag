@@ -30,6 +30,7 @@ enum SidebarMenus {
         static let back = "arrow.uturn.backward", setCurrent = "checkmark.circle", separate = "rectangle.portrait.and.arrow.right"
         // The outline face: macOS draws face.smiling filled in dark mode.
         static let changeIcon = "face.dashed", folder = "folder", showTab = "arrow.forward.square"
+        static let pageTitle = "textformat"
         static let close = "xmark", closeSplit = "xmark.rectangle", closeBelow = "arrow.down.to.line", closeOthers = "xmark.circle"
         static let remove = "trash", sort = "arrow.up.arrow.down"
     }
@@ -456,10 +457,16 @@ enum SidebarMenus {
         places += spaces
         if !places.isEmpty { view.append(Submenu(moveToTitle, symbol: Symbol.moveTo, places)) }
 
-        let edit = [
+        var edit = [
             Item(String(localized: "Rename", comment: "Item in a tab's context menu in the sidebar."), symbol: Symbol.edit) { controller.sidebar.list.beginRenaming(tab: tab.id) },
             Item(changeIconTitle, symbol: Symbol.changeIcon) { controller.chooseIcon(for: tab) },
         ]
+        // A tab carrying a pin's name can go back to the page's own title.
+        if tab.customTitle?.isEmpty == false {
+            edit.insert(Item(String(localized: "Use Page Title", comment: "Item in a tab's context menu in the sidebar. The tab shows the name of the pin it came from; this shows the page's own title instead."), symbol: Symbol.pageTitle) {
+                tab.customTitle = nil
+            }, at: 1)
+        }
 
         var close = [keyed(Item(String(localized: "Close Tab", comment: "Item in a tab's context menu in the sidebar."), symbol: Symbol.close) { controller.closeWithUndo(tab) }, #selector(C.closeTab(_:)))]
         // As in the menu bar: the tab's split partner is part of it, so neither closes it.

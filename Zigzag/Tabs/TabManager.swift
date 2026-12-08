@@ -1463,6 +1463,24 @@ final class TabManager {
         Library.shared.addBookmark(url: url, title: Self.bookmarkTitle(tab.displayTitle, url: url), icon: tab.customIcon, to: space, at: index, id: bookmarkID)
     }
 
+    /// Pins each of `pages` as its own pinned page, in order, at `index`. The caller has dealt with the group and split
+    /// rules for the first page. A page already pinned, or one with no page, is left alone.
+    func bookmarkPages(_ pages: [Tab], at index: Int?, in spaceID: UUID) {
+        var at = index
+        for page in pages {
+            guard page.bookmarkID == nil, let url = page.url else { continue }
+            removeFromList(page)
+            let bookmarkID = UUID()
+            page.bookmarkID = bookmarkID
+            page.settleLandingIfLoading()
+            page.setSpace(spaceID)
+            bookmarkTabs[bookmarkID] = page
+            Library.shared.addBookmark(url: url, title: Self.bookmarkTitle(page.displayTitle, url: url),
+                                       icon: page.customIcon, to: spaceID, at: at, id: bookmarkID)
+            at = at.map { $0 + 1 }
+        }
+    }
+
     /// A tab dropped on a pinned page: it's pinned beside it as a pinned split, where the page is and in its folder.
     /// The page keeps its pin as it is, and the two open side by side.
     func pinSplit(_ tab: Tab, with bookmarkID: UUID, tabOnRight: Bool) {
@@ -1516,6 +1534,10 @@ final class TabManager {
         if let tab = bookmarkTabs[bookmarkID] {
             bookmarkTabs[bookmarkID] = nil
             tab.customIcon = icon
+            // The name the pin had comes with it into the tab; a name you gave the tab stays.
+            if !isFavorite, tab.customTitle == nil, let title = Library.shared.bookmark(bookmarkID)?.title, !title.isEmpty {
+                tab.customTitle = title
+            }
             tab.bookmarkID = nil
             let at = min(index ?? 0, tabsBySpace[tab.spaceID]?.count ?? 0)
             tab.parentID = TabTree.parent(at: at, preferring: parent, in: treeNodes(in: tab.spaceID))
@@ -1525,6 +1547,8 @@ final class TabManager {
         } else if let bookmark = Library.shared.bookmark(bookmarkID), let index {
             let tab = Tab(url: bookmark.url, title: bookmark.title, spaceID: space)
             tab.customIcon = icon
+            // The name the pin had is the tab's own until Use Page Title asks for the page's.
+            if !isFavorite, !bookmark.title.isEmpty { tab.customTitle = bookmark.title }
             tab.host = host
             watch(tab)
             if #available(macOS 15.4, *) { ExtensionCenter.tabOpened(tab) }
@@ -1551,6 +1575,12 @@ final class TabManager {
             if let tab = bookmarkTabs[id] {
                 bookmarkTabs[id] = nil
                 tab.customIcon = icon
+                // The name the pin had comes with it into the tab; a name you gave the tab, and a favorite's own
+                // path, stay as they are.
+                if !Library.shared.isFavorite(id), tab.customTitle == nil,
+                   let title = Library.shared.bookmark(id)?.title, !title.isEmpty {
+                    tab.customTitle = title
+                }
                 tab.bookmarkID = nil
                 // A split favorite comes back as tabs in the space you're in.
                 tab.isFavorite = false
@@ -1559,6 +1589,7 @@ final class TabManager {
             } else if anyOpen || index != nil, let bookmark = Library.shared.bookmark(id) {
                 let tab = Tab(url: bookmark.url, title: bookmark.title, spaceID: space)
                 tab.customIcon = icon
+                if !Library.shared.isFavorite(id), !bookmark.title.isEmpty { tab.customTitle = bookmark.title }
                 tab.host = host
                 watch(tab)
                 halves.append((id, tab))
@@ -1594,6 +1625,10 @@ final class TabManager {
             if let tab = bookmarkTabs[id] {
                 bookmarkTabs[id] = nil
                 tab.customIcon = icon
+                // Every page of a pinned group keeps the name its pin had; a name you gave the tab stays.
+                if tab.customTitle == nil, let title = Library.shared.bookmark(id)?.title, !title.isEmpty {
+                    tab.customTitle = title
+                }
                 tab.bookmarkID = nil
                 tab.isFavorite = false
                 tab.setSpace(space)
@@ -1601,6 +1636,8 @@ final class TabManager {
             } else if let bookmark = Library.shared.bookmark(id) {
                 let tab = Tab(url: bookmark.url, title: bookmark.title, spaceID: space)
                 tab.customIcon = icon
+                // Every page of a pinned group keeps the name its pin had.
+                if !bookmark.title.isEmpty { tab.customTitle = bookmark.title }
                 tab.host = host
                 watch(tab)
                 pages.append((id, tab))
