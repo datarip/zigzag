@@ -37,8 +37,14 @@
   Test: TabNavigationTests.vimKeysStepTheEdgePanelsCommandBar
 - ⌃Tab / ⌃⇧Tab → recent-tabs switcher by default; sidebar order when Settings › Tabs says so.
   Test: TabNavigationTests.controlTabFollowsTheSetting
-- ⌘1–⌘8 → that row of the sidebar; ⌘9, or a number past the end → the last row.
-  Test: NumberHintsTests.numbersGoToTheirPlaceAndNineToTheLast
+- ⌘1–⌘9 → the 1st to 9th favorite. No pinned page, folder, pinned row or tab answers to a number, and a number past the last favorite does nothing.
+  Test: NumberHintsTests.nineOpensTheNinthFavoriteWhenThereAreTwelve
+  Test: NumberHintsTests.aNumberPastTheLastFavoriteDoesNothing
+- With the numbers up, a digit starts or continues a favorite's number. ⌘1 then 0 goes to the 10th. The number goes when another digit could not make a place, after 350 ms with no digit, or when ⌘ is let go. Zero only continues one.
+  Test: NumberHintsTests.oneThenZeroSelectsTen
+  Test: NumberHintsTests.aDigitResolvesAtOnceWhenNoLongerNumberFits
+  Test: NumberHintsTests.oneAloneSelectsOneAfterTheWait
+  Test: NumberHintsTests.releasingCommandResolvesAPendingNumber
 - ⌃1–⌃9 → that space; ⌃9 is the ninth, and a number with no space does nothing.
   Test: NumberHintsTests.spaceNumbersGoToTheirOwnSpaceAndNinthIsTheNinth
 - Hold ⌘ or ⌃ a moment → the numbers show; pressing their own number keys keeps them up while the key is held, and any other key, a click or letting go hides them.

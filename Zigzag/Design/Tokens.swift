@@ -305,7 +305,9 @@ enum Tokens {
         static var favoriteMinWidth: CGFloat { scaled(56) }
         /// The narrowest a favorite gets so its row comes out whole instead of leaving one tile alone below.
         static var favoriteTightWidth: CGFloat { scaled(46) }
-        static let favoriteMaxColumns = 3
+        /// Automatic's ceiling: 2 to 6. The favorites count alone sets the shared count, and pinned tiles take it
+        /// too, so neither grid goes past six however wide the sidebar or many the cards.
+        static let favoriteMaxColumns = 6
         static var favoriteHeight: CGFloat { scaledEven(36) }
         static var favoriteIcon: CGFloat { scaledEven(18) }
         static let favoriteGap: CGFloat = 6

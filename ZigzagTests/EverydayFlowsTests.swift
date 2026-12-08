@@ -2342,9 +2342,9 @@ nonisolated final class DrawnRep: NSImageRep, @unchecked Sendable {
 // MARK: Split undo for every kind (specs/splits.md)
 
 extension EverydayFlowsTests {
-    /// What sits beside an ordinary tab: another tab, a pinned page, one in a folder or a favorite; or a split of two
-    /// saved pages: two pinned pages, or two favorites.
-    enum PaneKind: String, CaseIterable { case tab, pinned, pinnedInFolder, favorite, pinnedPair, favoritePair }
+    /// What sits beside an ordinary tab: another tab, a pinned page, one in a folder; or a split of two pinned pages.
+    /// A favorite card holds one page, so it is no split target: the join onto one has a test of its own.
+    enum PaneKind: String, CaseIterable { case tab, pinned, pinnedInFolder, pinnedPair }
 
     /// Open in Split View from the row's menu, a row dropped on the page, a row dropped on a tab's row or a tab on the
     /// saved row, Separate Tabs, closing the saved page, closing the other one.
@@ -2377,8 +2377,8 @@ extension EverydayFlowsTests {
     }
 
     /// splits.md: every split action ⌘Z takes back with tabs, it takes back the same way with a pinned page, one in a
-    /// folder or a favorite as one page or both: the saved page back where it was, loaded or not as it was, the
-    /// selection as before; ⇧⌘Z does it again, and nothing saved is lost or doubled.
+    /// folder, or a split of two: the saved page back where it was, loaded or not as it was, the selection as before;
+    /// ⇧⌘Z does it again, and nothing saved is lost or doubled.
     @Test(arguments: PaneKind.allCases, SplitAction.allCases)
     func everySplitActionUndoesAndRedoesForEachKind(kind: PaneKind, action: SplitAction) async throws {
         try await inWindow(["A", "B", "C"], addressed: [0, 1, 2]) { controller, tabs in
@@ -2392,9 +2392,7 @@ extension EverydayFlowsTests {
             switch kind {
             case .tab: (mark, partner) = (nil, nil)
             case .pinned, .pinnedInFolder: (mark, partner) = (try pin("P"), nil)
-            case .favorite: (mark, partner) = (favorite("F"), nil)
             case .pinnedPair: (mark, partner) = (try pin("P"), try pin("Q"))
-            case .favoritePair: (mark, partner) = (favorite("F"), favorite("G"))
             }
             if kind == .pinnedInFolder, let mark {
                 let folder = try #require(Library.shared.addFolder(named: "Folder", with: [mark.id], in: space))
@@ -2403,16 +2401,14 @@ extension EverydayFlowsTests {
             controller.sidebar.list.reload(animated: false)
             controller.listSelect(tabs[0])
             await settle()
-            let pair = kind == .pinnedPair || kind == .favoritePair
+            let pair = kind == .pinnedPair
             let item: SidebarItem = mark.map { .bookmark($0.id) } ?? .tab(tabs[1].id)
             /// The saved page's tab (the other tab's for `.tab`), and the page beside it.
             let page = { mark.flatMap { manager.bookmarkTab(for: $0.id) } ?? (mark == nil ? tabs[1] : nil) }
             let besidePage = { partner.flatMap { manager.bookmarkTab(for: $0.id) } ?? page().flatMap { manager.partners(of: $0).first } }
             @MainActor func split() throws {
                 switch kind {
-                case .favorite: controller.joinFavoriteWithUndo(tabs[0], onto: mark!.id, onRight: false)
                 case .pinnedPair: controller.listJoinPinned(partner!.id, onto: mark!.id, onRight: true)
-                case .favoritePair: controller.sidebar.favorites.onJoin?(partner!, mark!.id, true)
                 default:
                     let menu = mark.map { SidebarMenus.bookmarkMenu(for: $0, controller: controller) } ?? SidebarMenus.tabMenu(for: tabs[1], controller: controller)
                     let open = try #require(menuItem("Open in Split View", in: menu), "\(kind) offers Open in Split View")
@@ -2429,11 +2425,11 @@ extension EverydayFlowsTests {
             try step {
                 switch action {
                 case .menu:
-                    // A favorite belongs to every space, two saved pages to rows of their own: no tab beside them.
-                    guard !pair, kind != .favorite else { return }
+                    // Two saved pages to rows of their own: no tab beside them.
+                    guard !pair else { return }
                     try split()
                 case .dropOnPage:
-                    guard !pair, kind != .favorite else { return }
+                    guard !pair else { return }
                     let card = controller.root.card
                     card.layoutSubtreeIfNeeded()
                     controller.listDragOverPage(at: card.convert(NSPoint(x: card.bounds.maxX - 40, y: card.bounds.midY), to: nil), item: item)
@@ -2446,18 +2442,14 @@ extension EverydayFlowsTests {
                     default: return
                     }
                 case .rowDropOntoPage:
-                    // Onto the saved row, the tab joins it: pinned there, or a favorite with it.
+                    // Onto the saved row, the tab joins it: pinned there, or beside the other saved page.
                     switch kind {
                     case .tab: controller.listSplit(tabs[1], with: tabs[0], otherOnRight: false)
                     case .pinned, .pinnedInFolder: controller.listPinSplit(tabs[0], onto: mark!.id, tabOnRight: false)
-                    case .favorite: controller.joinFavoriteWithUndo(tabs[0], onto: mark!.id, onRight: false)
-                    case .pinnedPair, .favoritePair: try split()
+                    case .pinnedPair: try split()
                     }
                 case .separate:
-                    switch kind {
-                    case .favorite, .favoritePair: controller.separateFavoriteSplitWithUndo(mark!.id)
-                    default: controller.unsplitWithUndo(try #require(page()))
-                    }
+                    controller.unsplitWithUndo(try #require(page()))
                 case .closePage:
                     closed = try #require(page(), "\(kind) loaded")
                     controller.listClose(closed!)
@@ -2470,7 +2462,7 @@ extension EverydayFlowsTests {
             let after = splitState(controller), afterSaved = savedState()
             guard after != before || Library.shared.snapshot != beforeLibrary else {
                 // Not offered for this kind (specs/splits.md, specs/pinning.md): nothing changed, nothing to undo.
-                #expect([.menu, .dropOnPage, .rowDropOntoTab].contains(action) && (pair || kind == .favorite), "\(kind) \(action) changed nothing")
+                #expect([.menu, .dropOnPage, .rowDropOntoTab].contains(action) && pair, "\(kind) \(action) changed nothing")
                 return
             }
             // Closed and brought back, a page comes back as the one you're on, as a tab does.
@@ -2492,10 +2484,35 @@ extension EverydayFlowsTests {
         }
     }
 
+    /// pinning.md: "A favorite card holds one page." A tab dropped on a favorite's middle becomes its own card next
+    /// to it, and one ⌘Z puts the tab back where it was.
+    @Test func aTabJoinedOntoAFavoriteBecomesItsOwnCard() async throws {
+        try await inWindow(["A", "B"], addressed: [0]) { controller, tabs in
+            let manager = controller.tabManager
+            let undo = controller.sidebarUndo
+            undo.groupsByEvent = false
+            defer { undo.groupsByEvent = true }
+            let profile = Library.shared.profileID(ofSpace: space)
+            let favorite = Library.shared.addFavorite(url: URL(string: "http://127.0.0.1:9/everyday/fav/J")!, title: "J", in: profile)
+            let before = Library.shared.snapshot
+            undo.beginUndoGrouping()
+            controller.joinFavoriteWithUndo(tabs[0], onto: favorite.id, onRight: true)
+            undo.endUndoGrouping()
+            await settle()
+            #expect(Library.shared.favoriteTiles(in: profile).map(\.0.title) == ["J", "A"], "its own card, next to the one it landed on")
+            #expect(Library.shared.favoriteTiles(in: profile).allSatisfy { $0.partners.isEmpty }, "one page per card")
+            #expect(!manager.tabs(in: space).contains { $0.id == tabs[0].id }, "the tab left the list")
+            #expect(controller.handleUndoKey(redo: false))
+            await settle()
+            #expect(Library.shared.favoriteTiles(in: profile).map(\.0.title) == ["J"], "the card goes")
+            #expect(Library.shared.snapshot == before)
+            #expect(manager.tabs(in: space).map(\.id) == [tabs[0].id, tabs[1].id], "the tab is back where it was")
+        }
+    }
+
     /// splits.md: "Close Split View in the row's menu → closes every page; one ⌘Z brings them all back", with a
     /// pinned page as one of them.
-    @Test func closingASplitWithAPinnedPageBringsBothBack() async throws {
-        try await inWindow(["A", "B"], addressed: [0, 1]) { controller, tabs in
+    @Test func closingASplitWithAPinnedPageBringsBothBack() async throws {        try await inWindow(["A", "B"], addressed: [0, 1]) { controller, tabs in
             let manager = controller.tabManager
             let mark = try pin("P")
             controller.sidebar.list.reload(animated: false)

@@ -259,5 +259,7 @@ struct AppearanceSwitchesTests {
         #expect(SidebarView.sharedColumns(width: 220, favorites: 5, pinned: 0) == nil)
         let shared = SidebarView.sharedColumns(width: 220, favorites: 2, pinned: 6)
         #expect(shared.map { $0 >= 2 && $0 <= 6 } == true)
+        // Two favorites keep the two columns they have alone, however many pinned tiles follow.
+        #expect(shared == 2)
     }
 }

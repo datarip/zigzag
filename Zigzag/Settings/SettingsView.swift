@@ -4207,7 +4207,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             walk(menu, prefix: "")
             // The View menu, found by what it holds rather than by its name.
             if menu.items.contains(where: { $0.action == #selector(BrowserWindowController.selectTabByNumber(_:)) }) {
-                entries.append(.fixed(String(localized: "Go to Tab 1 to 8 or the Last Tab", comment: "A shortcut in Settings › Shortcuts, under View."), ["⌘", "1–9"]))
+                entries.append(.fixed(String(localized: "Go to Favorite 1 to 9", comment: "A shortcut in Settings › Shortcuts, under View."), ["⌘", "1–9"]))
                 entries.append(.fixed(String(localized: "Go to Space 1 to 9", comment: "A shortcut in Settings › Shortcuts, under View."), ["⌃", "1–9"]))
             }
             if !entries.isEmpty { menus.append((top.title == "Zigzag" ? "Zigzag" : top.title, entries)) }

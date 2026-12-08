@@ -855,19 +855,20 @@ extension BrowserWindowController: NSMenuItemValidation {
             tabManager.openBookmark(bookmark)
         }
     }
-    /// ⌘1–⌘9: numbered as the sidebar shows them, each favorite tile, then each pinned and tab row, open or not.
+    /// ⌘1–⌘9 and a typed number: the favorite at that place, from 1. Favorites only: no number opens a pinned tile,
+    /// folder, pinned row or tab, and a number past the last favorite does nothing.
     @objc func selectTabByNumber(_ sender: NSMenuItem) {
         // In the tab overview, the number picks the card in that place, as you see them.
         if desk.isVisible { desk.openCard(number: sender.tag); return }
-        let rows = Library.shared.favoriteTiles(in: tabManager.profile.id).map { SidebarItem.bookmark($0.0.id) }
-            + sidebar.pinnedTiles.tileIDs.map(SidebarItem.bookmark) + sidebar.list.pageRows
-        // Cmd+9 always means the last tab, like every browser. An index past the end means the last too.
-        guard let index = TabNumbers.index(for: sender.tag, count: rows.count) else { return }
-        switch rows[index] {
-        case .bookmark(let id): if let bookmark = Library.shared.bookmark(id) { tabManager.openBookmark(bookmark) }
-        case .tab(let id): if let tab = tabManager.tab(with: id) { tabManager.select(tab) }
-        default: break
-        }
+        selectPlace(number: sender.tag)
+    }
+
+    /// The favorite at `number` in the grid, 1 upward. Past the last favorite it does nothing.
+    func selectPlace(number: Int) {
+        let favorites = Library.shared.favoriteTiles(in: tabManager.profile.id)
+        guard let index = TabNumbers.index(for: number, count: favorites.count) else { return }
+        let id = favorites[index].0.id
+        if let bookmark = Library.shared.bookmark(id) { tabManager.openBookmark(bookmark) }
     }
     @objc func duplicateTab(_ sender: Any?) {
         guard let tab = selectedTab else { return }

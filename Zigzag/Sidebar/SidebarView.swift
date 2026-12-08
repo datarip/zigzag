@@ -1341,11 +1341,14 @@ final class SidebarView: NSView {
     /// The gap above and below the line between the favorites and the pinned tiles.
     static let pinnedLineGap = Tokens.Space.x2
 
-    /// Columns both grids use while each has tiles: as for all of them, no more than the larger group fills.
+    /// The columns both grids use while each has tiles. The favorites count alone decides them, so a pinned tile
+    /// appearing or going never reflows the favorites. The pinned tiles follow the favorites' count at the same
+    /// width, each tile the same size. This deliberately differs from counting the two grids together, which made
+    /// the favorites jump. The cap keeps a small favorites grid to the width its own cards have alone, so a lone
+    /// favorite stays two columns wide.
     static func sharedColumns(width: CGFloat, favorites: Int, pinned: Int) -> Int? {
         guard favorites > 0, pinned > 0 else { return nil }
-        let columns = FavoritesView.columns(for: width, count: favorites + pinned)
-        return max(2, min(columns, Tokens.Sidebar.favoriteMaxColumns, max(favorites, pinned)))
+        return max(2, min(FavoritesView.columns(for: width, count: favorites), favorites))
     }
 
     /// Settings › Appearance › Double-click the sidebar for a new tab. On by default.
@@ -1441,6 +1444,7 @@ final class SidebarView: NSView {
         let buttonInset = (bottomHeight - Tokens.Sidebar.button) / 2
         bottomBar.frame = NSRect(x: 0, y: bounds.height - bottomHeight + buttonInset - pad, width: width, height: bottomHeight)
         let gridWidth = width - pad * 2
+        // The favorites set both grids' columns; the pinned tiles follow, so adding one never reflows the favorites.
         let columns = Self.sharedColumns(width: gridWidth, favorites: favorites.tileIDs.count, pinned: pinnedTiles.tileIDs.count)
         favorites.columnsOverride = columns
         pinnedTiles.columnsOverride = columns

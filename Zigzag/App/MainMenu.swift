@@ -225,8 +225,7 @@ enum MainMenu {
             alternate(item(String(localized: "Web Inspector", comment: "View › Developer menu item."), #selector(C.showWebInspector(_:)), String(UnicodeScalar(NSF12FunctionKey)!), [])),
         ]
         for n in 1...9 {
-            viewItems.append(alternate(item(n == 9 ? String(localized: "Last Tab", comment: "Hidden View menu item, named in Settings › Shortcuts.")
-                                                     : String(localized: "Tab \(n)", comment: "Hidden View menu item that goes to the tab with this number."), #selector(C.selectTabByNumber(_:)), "\(n)", tag: n)))
+            viewItems.append(alternate(item(String(localized: "Favorite \(n)", comment: "Hidden View menu item that goes to the favorite with this number."), #selector(C.selectTabByNumber(_:)), "\(n)", tag: n)))
             viewItems.append(alternate(item(String(localized: "Space \(n)", comment: "Hidden View menu item, named in Settings › Shortcuts."), #selector(C.selectSpaceByNumber(_:)), "\(n)", [.control], tag: n)))
         }
         main.addItem(submenu(String(localized: "View", comment: "A menu in the menu bar."), viewItems))
