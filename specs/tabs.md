@@ -214,6 +214,11 @@
   Test: NestedTabsTests.nestTabGoesUnderTheTabAboveAtItsLevel
 - ⌘Z after nesting or unnesting → the tab is back where it was; a relaunch keeps the nesting.
   Test: NestedTabsTests.nestAndUnnestTabUndoAndAreSaved
+- Drag a tab with tabs nested under it into Pinned, at the root or into a folder → every tab comes down as its own pinned page, the tab first and the ones under it in order, in the same window or another; one ⌘Z puts them back with the nesting.
+  Test: NestedPinTests.aNestedTabDraggedToPinnedRootTakesItsChildren
+  Test: NestedPinTests.aNestedTabDraggedIntoAPinnedFolderTakesItsChildren
+  Test: NestedPinTests.aNestedTabFromAnotherWindowTakesItsChildrenToPinned
+  Test: NestedPinTests.undoAfterPinningANestedTabRestoresItsChildrenUnderIt
 - Drag a tab with tabs nested under it to another space's dot in the same window → the tab and every tab under it, at any depth, move there in the same order and nesting, as they do into another window. A plain drag takes the dragged tab's whole run, once. A pick the user built moves only the marked tabs, plus the run a folded picked tab hides. One ⌘Z puts them back in the source space with their parents.
 - Move to Space on a tab with tabs under it → it goes by the drag's own path, keeping every parent among the moved tabs. A single nested tab goes to the top, as a drag does; a picked set keeps its order at the end. One ⌘Z puts it back in the source space.
   Test: CardSetDragTests.rightClickMoveToSpaceKeepsANestedRun
@@ -618,6 +623,8 @@
 - Drag a split to another window → it moves whole and stays a split.
   Test: OwnWindowTabsTests.aSplitMovesWholeAndStaysASplit
 - Drag a pinned page from another window into its tab group → on the group's row it goes in at the group's end, as on a folder's row; at the gap under an open group's row, above its first tab, it goes in first. One or several picked land in that order. A row from another window does not step, so the gap below the group's last tab stays outside it.
+  Test: CrossWindowGroupJoiningTests.aPinnedPageFromAnotherWindowOnTheGroupRowJoinsIt
+  Test: CrossWindowGroupJoiningTests.aPickedSetOfPinnedPagesFromAnotherWindowJoinsTheGroup
   Test: CrossWindowGroupJoiningTests.aPinnedPageAboveAnOpenGroupsFirstTabLandsFirst
   Test: TabGroupDragWindowTests.aPinnedPageAboveAnOpenGroupsFirstTabInItsOwnWindowLandsFirst
 - Drag a tab from another window at the gap under an open group's row → it goes in above the group's first tab, where the line showed, and the group row still draws above it; below the group's last tab it lands after the group, at the top level, as a row from another window does not step.
