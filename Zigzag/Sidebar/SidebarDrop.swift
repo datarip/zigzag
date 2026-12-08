@@ -22,6 +22,9 @@ nonisolated struct SidebarDrop: Equatable {
     var index: Int
     /// Destination folder for pinned rows. Nil is the top level.
     var folder: UUID?
+    /// Tabs: the group the tab joins, when the line sits at the group's tab step. Nil is no group. A pinned drop
+    /// leaves it nil. It is worked out with the rest of the drop, so the line and the landing read one answer.
+    var group: UUID? = nil
     /// How the line or highlight is drawn.
     var place: SidebarDropPlace
 }
@@ -212,7 +215,8 @@ nonisolated struct DragSnapshot {
     /// It follows the plan's six steps. Find the gap, then let a folder row's middle take the drop whole. Work the
     /// level out from the rows, and from the pointer's sideways movement at the two boundary gaps. Work the index out,
     /// then say where the line goes.
-    func drop(at pointer: NSPoint, grabbedAt: CGFloat? = nil, grabDepth: Int = 0) -> SidebarDrop? {
+    func drop(at pointer: NSPoint, grabbedAt: CGFloat? = nil, grabDepth: Int = 0,
+              pointerLevel: Bool = false) -> SidebarDrop? {
         // 0. Where the drop takes nothing: over a folder being carried and the rows inside it, at any point of that
         // block, and over the middle of a page's own row. The gaps above and below a page are still its own edges.
         if takesNothing(at: pointer) { return nil }
@@ -306,14 +310,15 @@ nonisolated struct DragSnapshot {
         }
 
         // 5. The gap below the last row inside an open folder lets the pointer's sideways movement pick the level:
-        // short of a step it lands after the folder at the folder's level, a step in goes inside as its last child.
+        // left of half a step the row lands after the folder at the folder's level, past it inside as its last child.
         // Every other gap takes the rows' level, including the gap just under a folder's row, which goes inside as its
         // first child.
-        if let grabbedAt, let landing = boundaryLanding(hit: hit, band: band, hitIndex: hitIndex,
-                                                        rawAbove: rawAbove, rawBelow: rawBelow,
-                                                        above: shownAbove, below: shownBelow,
-                                                        pointerX: pointer.x, grabbedAt: grabbedAt,
-                                                        grabDepth: grabDepth, index: index) {
+        if grabbedAt != nil || pointerLevel,
+           let landing = boundaryLanding(hit: hit, band: band, hitIndex: hitIndex,
+                                         rawAbove: rawAbove, rawBelow: rawBelow,
+                                         above: shownAbove, below: shownBelow,
+                                         pointerX: pointer.x, grabbedAt: grabbedAt ?? 0,
+                                         grabDepth: grabDepth, pointerLevel: pointerLevel, index: index) {
             level = landing.level
             parent = landing.folder
             index = landing.index
@@ -336,8 +341,8 @@ nonisolated struct DragSnapshot {
     }
 
     /// The level a sideways movement can choose at a gap. One gap offers it: just below the last row inside an open
-    /// folder, where the row below is outside it or nil. Short of a step the row lands after the folder at the
-    /// folder's own level, a step in goes inside as the folder's last child.
+    /// folder, where the row below is outside it or nil. Short of half a step the row lands after the folder at the
+    /// folder's own level, past it inside as the folder's last child.
     ///
     /// A folder row's own bottom band is the same gap, over its whole block. A row with no children below it is the
     /// other side of the same rule: after it, or as its only child. Nil at every other gap, including the gap just
@@ -346,53 +351,74 @@ nonisolated struct DragSnapshot {
                                  rawBelow: DropRow?,
                                  above shownAbove: DropRow?, below shownBelow: DropRow?,
                                  pointerX: CGFloat, grabbedAt: CGFloat, grabDepth: Int,
-                                 index: Int) -> BoundaryLanding? {
-        // The carried row's start against the level's own step: a whole step past the level's indent is set in.
-        let x = SidebarListView.nestX(pointer: pointerX, grabbedAt: grabbedAt, depth: grabDepth)
+                                 pointerLevel: Bool, index: Int) -> BoundaryLanding? {
+        // The carried row's start against the level's own step, or, for a tab from the tab list, the pointer's own
+        // place: a tab's indent says nothing about the pinned levels it is over (#R11).
+        let x = pointerLevel ? pointerX
+            : SidebarListView.nestX(pointer: pointerX, grabbedAt: grabbedAt, depth: grabDepth)
         func setIn(_ level: Int) -> Bool { SidebarListView.setsIn(x, depth: level) }
         // 1. A shut or empty folder's own bottom band: the gap after it. An open folder's bottom band is the top
         // inside it, above its first child, and is ordinary.
         if let hit, let hitIndex, case .folder(let id) = hit.item, band == .below,
            folderByID[id] != nil, !blocked.contains(id),
            hitIndex + 1 >= rows.count || rows[hitIndex + 1].depth <= hit.depth {
-            let inside = hit.depth + 1
+            guard let folderID = blockEndingFolder(of: hit, at: hitIndex) else { return nil }
             let end = blockEnd(from: hitIndex)
             let above = nearestShown(atOrBefore: end)
             let below = nearestShown(atOrAfter: end + 1)
-            let place = folderEnd[id] ?? index
+            let place = folderEnd[folderID] ?? index
+            let inside = (folderDepth[folderID] ?? 0) + 1
             if setIn(inside) {
-                return BoundaryLanding(level: inside, folder: id, index: place, above: above, below: below)
+                return BoundaryLanding(level: inside, folder: folderID, index: place, above: above, below: below)
             }
-            return BoundaryLanding(level: below?.depth ?? 0, folder: below.flatMap { parentOnTheWay(to: $0.item) },
+            // Out of it: after it at its own level, as its sibling, not at the level of whatever row comes next.
+            return BoundaryLanding(level: folderDepth[folderID] ?? 0, folder: folderParent[folderID],
                                    index: place, above: above, below: below)
         }
         // 2. Just below the last row of a folder's block, and below a row with no children. The gap under a folder's
         // own row is ordinary: it goes inside as the folder's first child. Dropping a row at the top inside a folder is
         // a common move, so the sideways choice stays at the block's bottom only.
-        guard let rawAbove else { return nil }
-        let folderID: UUID?
-        let inside: Int
-        if case .folder(let id) = rawAbove.item {
-            guard folderByID[id] != nil, !blocked.contains(id) else { return nil }
-            folderID = id
-            inside = rawAbove.depth + 1
-        } else if case .bookmark(let id) = rawAbove.item {
-            guard let parent = pageFolder[id], let folder = folderByID[parent], folder.isOpen,
-                  !blocked.contains(parent) else { return nil }
-            folderID = parent
-            inside = rawAbove.depth
-        } else {
-            return nil
-        }
-        guard let folderID else { return nil }
+        guard let rawAbove, let rawAboveIndex = rows.firstIndex(of: rawAbove) else { return nil }
+        guard let folderID = blockEndingFolder(of: rawAbove, at: rawAboveIndex) else { return nil }
         // A row below still inside the folder is an ordinary gap, not the block's end.
-        if let shownBelow, shownBelow.depth > (folderDepth[folderID] ?? 0) { return nil }
+        if let shownBelow, isInside(shownBelow.item, folder: folderID) { return nil }
         let place = folderEnd[folderID] ?? index
+        let folderRow: Bool = if case .folder = rawAbove.item { true } else { false }
+        let inside = folderRow ? (folderDepth[folderID] ?? 0) + 1 : rawAbove.depth
         if setIn(inside) {
             return BoundaryLanding(level: inside, folder: folderID, index: place, above: shownAbove, below: shownBelow)
         }
+        // Out of a folder row: after it at its own level, as its sibling. Out of a page: as the rows have always read
+        // it, after the folder's whole block at the level of the row below.
+        if folderRow {
+            return BoundaryLanding(level: folderDepth[folderID] ?? 0, folder: folderParent[folderID],
+                                   index: place, above: shownAbove, below: shownBelow)
+        }
         return BoundaryLanding(level: shownBelow?.depth ?? 0, folder: shownBelow.flatMap { parentOnTheWay(to: $0.item) },
                                index: place, above: shownAbove, below: shownBelow)
+    }
+
+    /// The folder a gap at the bottom of a block comes after. A page's gap is its own folder, as the rows have always
+    /// read it: the pointer picks between after that folder's block and inside it. A folder row's gap is the folder
+    /// itself, then out through each folder whose block also ends here: the gap below Docs' whole block offers Docs'
+    /// level, even when its last row is the shut Old inside it. A carried row still says whose block goes on.
+    private func blockEndingFolder(of row: DropRow, at index: Int) -> UUID? {
+        switch row.item {
+        case .folder(let id):
+            guard folderByID[id] != nil else { return nil }
+            var current = id
+            let end = blockEnd(from: index)
+            let after = end + 1 < rows.count ? rows[end + 1] : nil
+            while let up = folderParent[current], folderByID[up] != nil, !blocked.contains(up),
+                  after.map({ !isInside($0.item, folder: up) }) ?? true {
+                current = up
+            }
+            return blocked.contains(current) ? nil : current
+        case .bookmark(let id):
+            return pageFolder[id].flatMap { parent in folderByID[parent]?.isOpen == true ? parent : nil }
+        default:
+            return nil
+        }
     }
 
     /// The last row of the block a row starts: its own row when nothing under it is deeper.
@@ -435,6 +461,22 @@ nonisolated struct DragSnapshot {
         return at < rows.count ? rows[at] : nil
     }
 
+    /// Whether a row is inside a folder at any depth.
+    private func isInside(_ item: SidebarItem, folder: UUID) -> Bool {
+        var next: UUID?
+        switch item {
+        case .bookmark(let id): next = pageFolder[id]
+        case .folder(let id): next = folderParent[id]
+        default: return false
+        }
+        var seen: Set<UUID> = []
+        while let id = next, seen.insert(id).inserted {
+            if id == folder { return true }
+            next = folderParent[id]
+        }
+        return false
+    }
+
     /// The folder a row sits in: a page's folder, or a folder's parent. Nil is the top level.
     private func parentOnTheWay(to item: SidebarItem) -> UUID? {
         switch item {
@@ -474,6 +516,14 @@ nonisolated struct DragSnapshot {
                let upIndex = rows.firstIndex(of: up), let downIndex = rows.firstIndex(of: down),
                downIndex == upIndex + 1, depth > down.depth, up.depth == depth {
                 return DropLine(y: up.frame.maxY - rowGap / 2, depth: depth)
+            }
+            // The carried rows stay, faint, between the row above the gap and the row below it. The gap is above the
+            // first of them, not below the last, so the line sits clear of the copy and over the place it lands.
+            if let above, let up = rows.first(where: { $0.item == above }),
+               let upIndex = rows.firstIndex(of: up),
+               upIndex + 1 < rows.count, carried.contains(rows[upIndex + 1].item),
+               rows[(upIndex + 1)...].contains(where: { $0.item == below }) {
+                return DropLine(y: rows[upIndex + 1].frame.minY - rowGap / 2, depth: depth)
             }
             return DropLine(y: down.frame.minY - rowGap / 2, depth: depth)
         }
@@ -565,7 +615,12 @@ nonisolated struct TabDropSnapshot {
     func drop(at pointer: NSPoint, allowsOnto: Bool = true, grabbedAt: CGFloat? = nil,
               grabDepth: Int = 0) -> SidebarDrop? {
         // A folder stays among the pinned rows: it never lands among the tabs.
-        guard kind != .folder, !rows.isEmpty else { return nil }
+        guard kind != .folder else { return nil }
+        // An empty Tabs section takes a tab as a tab, at its top. It never falls through to the top of Pinned, whose
+        // strip is above it: a tab dropped in the Tabs section stays a tab.
+        guard !rows.isEmpty else {
+            return SidebarDrop(section: .tabs, index: 0, folder: nil, place: .gap(above: nil, below: nil, depth: 0))
+        }
 
         // 1. The gap: every row whose middle sits above the pointer is above it.
         var low = 0, high = rows.count
@@ -619,78 +674,57 @@ nonisolated struct TabDropSnapshot {
         // 3. Where the gap goes, from the rows on either side: the tab it goes under, and its group.
         let parent = tabGapParent(above: above?.item, below: below?.item, pointerX: pointer.x,
                                   grabbedAt: grabbedAt, grabDepth: grabDepth)
-        let group = tabGapGroup(above: above?.item, below: below?.item, parent: parent)
+        let group = tabGapGroup(above: above?.item, below: below?.item, parent: parent,
+                                pointerX: pointer.x, grabbedAt: grabbedAt, grabDepth: grabDepth)
 
         // 4. The line's step, as the landed row would be set in: the group's step, then the parent's.
         let depth = (group == nil ? 0 : 1) + (parent.map { TabTree.shownLevel((levels[$0] ?? 0) + 1) } ?? 0)
-        // The parent is stored with the drop, so the line and the landing read one answer. For tabs `folder` is the
-        // tab the row goes under; nil is the top level.
-        return SidebarDrop(section: .tabs, index: listIndex(atOrAfter: gap), folder: parent,
+        // The parent and the group are stored with the drop, so the line and the landing read one answer. For tabs
+        // `folder` is the tab the row goes under; nil is the top level.
+        return SidebarDrop(section: .tabs, index: listIndex(atOrAfter: gap), folder: parent, group: group,
                            place: .gap(above: above?.item, below: below?.item, depth: depth))
     }
 
-    /// The tab a gap goes under: right under a tab whose nested tabs show, or between two tabs of one group, it joins
-    /// that group. After a group's last row the pointer picks how many levels out it lands, never further out than the
-    /// row below. Nil: the top level.
+    /// The tab a gap goes under, as beta 6 worked it out: the carried row's start, how far the pointer moved across
+    /// since it was picked up, against each level's own step. Set in past half a step under the row above makes that
+    /// row the parent; otherwise the walk climbs to the nearest ancestor the carried row is set in under. A group's
+    /// tabs are set in one more step. Nil: the top level.
     ///
-    /// The level comes from the rows. Only the two boundary gaps let the pointer's sideways movement pick between them:
-    /// just below the last row inside an open tab, and just below a row with no tabs under it.
+    /// The pinned rows keep the row rule. Tab rows do not: beta 6's sideways movement sets the level at every gap, and
+    /// this is the one place the line and the drop read it.
     func tabGapParent(above: SidebarItem?, below: SidebarItem?, pointerX: CGFloat = 0, grabbedAt: CGFloat? = nil,
                       grabDepth: Int = 0) -> UUID? {
         // Just under a group row: its first slot, top level.
         if case .tabGroup? = above { return nil }
         let before: UUID? = if case .tab(let id)? = above { id } else { nil }
         let after: UUID? = if case .tab(let id)? = below { id } else { nil }
+        // Group tabs are indented one more step.
+        let inGroup = before.flatMap { groups[$0] } != nil ? 1 : 0
+        // A split is one row at the top level: it goes under no tab, and none goes under it.
+        let nestsHere = !isSplitRow(above) && !carried.contains(where: { isSplitRow($0) })
         let setIn: (Int) -> Bool
-        if let level = boundaryLevel(above: above, below: below), let grabbedAt {
+        if let grabbedAt {
             // The carried row's start, moved across since it was picked up, against the level's own step: past half a
-            // step short of it is set in. Only the boundary's level can be chosen.
+            // step short of it is set in.
             let x = SidebarListView.nestX(pointer: pointerX, grabbedAt: grabbedAt, depth: grabDepth)
-            setIn = { candidate in candidate == level && SidebarListView.setsIn(x, depth: candidate) }
+            setIn = { level in SidebarListView.setsIn(x, depth: level + inGroup) }
         } else {
+            // A row from another window has no pick-up here: its gaps follow the rows, and so do the line and drop.
             setIn = { _ in false }
         }
-        return TabTree.dropParent(before: before, after: after, in: nodes, setIn: setIn)
+        return TabTree.dropParent(before: before, after: after, in: nodes, nests: nestsHere, setIn: setIn)
     }
 
-    /// The level a sideways movement can choose at this gap: one level in a full step, the row's level short of it.
-    /// Only two gaps offer it. Below the last row inside an open tab, the level is that row's, so a set-in drop becomes
-    /// the tab's last child. Below a row with no children, the level is one deeper, so a set-in drop becomes its first
-    /// child. Nil at every other gap, where the rows alone set the level.
-    private func boundaryLevel(above: SidebarItem?, below: SidebarItem?) -> Int? {
-        // A folder, a group or a pinned page carried over the tabs keeps the row rule. A tab from another window has no
-        // pick-up here, and a nil grab keeps it too.
-        guard kind == .page, carried.contains(where: { if case .tab = $0 { true } else { false } }),
-              let above, case .tab(let id) = above, let node = nodes.first(where: { $0.id == id }) else { return nil }
-        let level = levels[id] ?? 0
-        let belowTab: UUID? = if case .tab(let id)? = below { id } else { nil }
-        let belowIsOtherRow = below != nil && belowTab == nil
-        func inside(_ other: UUID, _ folder: UUID) -> Bool {
-            var parent = nodes.first { $0.id == other }?.parent
-            var seen: Set<UUID> = [other]
-            while let id = parent, seen.insert(id).inserted {
-                if id == folder { return true }
-                parent = nodes.first { $0.id == id }?.parent
-            }
-            return false
-        }
-        // 1. A row with no tabs under it, where a tab can still go under it: below it is its sibling, or the end of
-        // the list. Set in, the tab becomes that row's first child.
-        let childless = !nodes.contains(where: { $0.parent == id })
-        let sibling = belowTab.map { other in nodes.first { $0.id == other }?.parent == node.parent } ?? true
-        if childless, TabTree.canNestUnder(level: level), !belowIsOtherRow, sibling { return level + 1 }
-        // 2. The last row inside an open tab: below it is outside that tab, or the end of the list. At the deepest
-        // level a tab can go under no row, so set in the tab becomes the open tab's last child instead.
-        if let folder = node.parent {
-            let staysInside = belowTab.map { inside($0, folder) } ?? false
-            if !staysInside { return level }
-        }
-        return nil
+    /// Whether a row shows a split or a group of pages: one row holding more than one tab.
+    private func isSplitRow(_ item: SidebarItem?) -> Bool {
+        guard let item, let index = rows.firstIndex(where: { $0.item == item }) else { return false }
+        return rowTabs.indices.contains(index) && rowTabs[index].count > 1
     }
 
     /// The tab group a gap goes into: under one of its tabs, right under its row, or between its tabs; after its last
-    /// tab, only when indented to its level. Nil when none.
-    func tabGapGroup(above: SidebarItem?, below: SidebarItem?, parent: UUID?) -> UUID? {
+    /// tab, only when the pointer is set in to its level, as beta 6 had it. Nil when none.
+    func tabGapGroup(above: SidebarItem?, below: SidebarItem?, parent: UUID?, pointerX: CGFloat = 0,
+                     grabbedAt: CGFloat? = nil, grabDepth: Int = 0) -> UUID? {
         if let parent { return groups[parent] }
         let groupBelow: UUID? = if case .tab(let id)? = below { groups[id] } else { nil }
         switch above {
@@ -698,10 +732,13 @@ nonisolated struct TabDropSnapshot {
             // A folded group row shows only the tab you're on: only above that one tab does it take a gap.
             return openGroups[id] == true || groupBelow == id ? id : nil
         case .tab(let id)?:
-            // Between two of the group's own tabs, or directly under its last one, it stays in the group. A gap with a
-            // tab outside the group below it is the way out, as the rows say.
+            // Between two of the group's own tabs it stays in the group. After its last one, a set-in pointer keeps
+            // it there; a pointer short of the step leaves the group.
             guard let group = groups[id] else { return nil }
-            return groupBelow == group ? group : nil
+            if groupBelow == group { return group }
+            guard let grabbedAt else { return nil }
+            let x = SidebarListView.nestX(pointer: pointerX, grabbedAt: grabbedAt, depth: grabDepth)
+            return SidebarListView.setsIn(x, depth: 1) ? group : nil
         default:
             return nil
         }
@@ -764,6 +801,10 @@ nonisolated struct TabDropSnapshot {
 
     /// How far a tab is nested, for the line's step under it.
     func level(of tab: UUID) -> Int? { levels[tab] }
+
+    /// The tab a released drop goes under, and the group it joins: the drop's own answers, worked out where the line
+    /// was. The landing reads these, so it cannot read a pointer the line never showed.
+    func landing(for drop: SidebarDrop) -> (parent: UUID?, group: UUID?) { (drop.folder, drop.group) }
 
     // MARK: The rows and the tabs
 

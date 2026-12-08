@@ -43,16 +43,34 @@ final class FavoritesView: NSView {
             guard oldValue != isDropTarget else { return }
             if !isDropTarget {
                 scrollNearEdge(at: nil)
+                // The next drag starts afresh: the same gap again is not the same offer as the one before it, or the
+                // bar would not show until the pointer crossed to another gap (#R12).
+                region = nil
                 dropIndex = nil
                 showSplit(nil)
                 dropBar.isHidden = true
             }
-            dropTile.isHidden = !(isDropTarget && tiles.isEmpty)
+            updateDropTile()
             if tiles.isEmpty {
                 onHeightChange?()
                 relayout(gliding: false)
             }
         }
+    }
+    /// The empty first-favorite row is on show for the rest of the drag once it has opened, so crossing the pinned
+    /// tiles on the way to it does not open and shut it under the pointer (#R7).
+    var hasReservedSlot = false {
+        didSet {
+            guard oldValue != hasReservedSlot else { return }
+            updateDropTile()
+            if tiles.isEmpty {
+                onHeightChange?()
+                relayout(gliding: false)
+            }
+        }
+    }
+    private func updateDropTile() {
+        dropTile.isHidden = !((isDropTarget || hasReservedSlot) && tiles.isEmpty)
     }
     /// Where among the tiles it would land; nil: at the end.
     private(set) var dropIndex: Int?
@@ -139,7 +157,8 @@ final class FavoritesView: NSView {
             return TabManager.canSplit(carried, onto: TabManager.SplitSide(kind: kind, inSplit: !tile.partners.isEmpty))
         }
         let next: DropRegion
-        if let middle, let id = middle.bookmark?.id {
+        // A favorite card holds one page: its middle is never a split offer. Pinned cards still offer one.
+        if kind == .pinned, let middle, let id = middle.bookmark?.id {
             next = .tile(id, onRight: point.x > middle.frame.midX)
         } else {
             next = .gap(gap(at: point))
@@ -147,7 +166,10 @@ final class FavoritesView: NSView {
         // The same tile, or the same gap, is the same offer: the bar, the split and the tiles stay as they are. A grid
         // scrolling under a still pointer moves the bar with it, so a bar on show is put in its place again.
         guard next != region else {
-            if case let .gap(index) = next, !dropBar.isHidden { placeBar(at: index) }
+            if case let .gap(index) = next {
+                dropIndex = index
+                if !dropBar.isHidden { placeBar(at: index) }
+            }
             return
         }
         region = next
@@ -186,6 +208,13 @@ final class FavoritesView: NSView {
         for tile in tiles { tile.splitSide = tile.bookmark?.id == target?.id ? (target?.onRight == true ? 1 : 0) : nil }
     }
 
+    #if DEBUG
+    /// The drop bar's state, for a script or a test: whether the grid takes the pointer, the slot, and the bar.
+    func debugDropState() -> String {
+        "target=\(isDropTarget) index=\(String(describing: dropIndex)) barHidden=\(dropBar.isHidden) bar=\(dropBar.frame)"
+    }
+    #endif
+
     /// The bar in the gap before tile `index` (after the last one for the end), the height of its row.
     private func placeBar(at index: Int) {
         let gap = Tokens.Space.x2
@@ -221,7 +250,7 @@ final class FavoritesView: NSView {
 
     static var tileHeight: CGFloat { Tokens.Sidebar.favoriteHeight }
 
-    /// How many favorites to a row, a setting: 0 for as many as fit (`Sidebar.favoriteMinWidth`), or 2, 3 or 4.
+    /// How many favorites to a row, a setting: 0 for as many as fit (`Sidebar.favoriteMinWidth`), or 2 or 3.
     static var perRow: Int {
         get { UserDefaults.standard.integer(forKey: "FavoritesPerRow") }
         set {
@@ -230,26 +259,18 @@ final class FavoritesView: NSView {
         }
     }
     static let perRowChanged = Notification.Name("FavoritesPerRowChanged")
-    static let perRowChoices = [0, 2, 3, 4]
+    static let perRowChoices = [0, 2, 3]
 
     /// The columns a grid this wide has for this many favorites: the chosen count, or, on Automatic, rows that look
     /// whole. As few columns as fill every row, so tiles stay large; failing that, a last row of at least two, never
     /// one tile left on its own. Tiles may narrow from their comfortable width to their tightest for that: four at the
     /// usual width sit in one row rather than three and a lone one.
     static func columns(for width: CGFloat, count: Int) -> Int {
-        if perRow > 0 { return perRow }
+        if perRow > 0 { return min(perRow, Tokens.Sidebar.favoriteMaxColumns) }
         let gap = Tokens.Sidebar.favoriteGap
         func fitting(_ tile: CGFloat) -> Int { min(max(Int((width + gap) / (tile + gap)), 2), Tokens.Sidebar.favoriteMaxColumns) }
-        let roomy = fitting(Tokens.Sidebar.favoriteMinWidth), tight = max(roomy, fitting(Tokens.Sidebar.favoriteTightWidth))
-        guard count > roomy else { return roomy }
-        // As few rows as the width allows, then the fewest columns that keep that many rows, so rows come out even:
-        // six where four fit are 3 and 3, not 4 and 2.
-        let rows = (count + tight - 1) / tight
-        let even = max(2, (count + rows - 1) / rows)
-        if count % even != 1 { return even }
-        if let whole = (roomy...tight).first(where: { count % $0 == 0 }) { return whole }
-        // Then fewer, larger columns; when every count leaves one over (13 does), the roomy one.
-        return (roomy...tight).first { count % $0 != 1 } ?? (2..<roomy).reversed().first { count % $0 != 1 } ?? roomy
+        // Three cards at most in a row. The next card starts a new row.
+        return fitting(Tokens.Sidebar.favoriteMinWidth)
     }
 
     /// The setting changing: the tiles glide to their new rows and widths, and the sidebar makes room.
@@ -295,7 +316,7 @@ final class FavoritesView: NSView {
         return super.hitTest(point)
     }
 
-    private var tileCount: Int { tiles.count + (isDropTarget && tiles.isEmpty ? 1 : 0) }
+    private var tileCount: Int { tiles.count + ((isDropTarget || hasReservedSlot) && tiles.isEmpty ? 1 : 0) }
 
     /// How tall the grid is at its own width.
     var preferredHeight: CGFloat { preferredHeight(for: bounds.width) }
@@ -489,7 +510,7 @@ final class FavoritesView: NSView {
     override func layout() {
         super.layout()
         var all = tiles
-        if isDropTarget, tiles.isEmpty { all.append(dropTile) }
+        if isDropTarget || hasReservedSlot, tiles.isEmpty { all.append(dropTile) }
         let gap = Tokens.Sidebar.favoriteGap
         // As many columns as fit or were chosen, every tile one size, a shorter last row from the left. A lone
         // favorite is never wider than two would be: half the row, not a long bar around a small icon.

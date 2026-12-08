@@ -74,10 +74,12 @@ class SidebarRowView: InteractiveView {
         let base: NSColor?
         // While the list slides the card here from the row it was on, this row leaves its own card to it.
         let showsCard = (isSelected && !holdsCardBack) || isLifted
-        if showsCard {
-            base = isHovered ? Tokens.Chrome.cardHover : Tokens.Chrome.card
-        } else if isMarked {
+        // A picked row shows its mark over the card of the page you're on: the mark says what the next action will
+        // take, and the card's edge and shadow still say which page is showing.
+        if isMarked {
             base = Brand.Theme.for(self).accent.withAlphaComponent(isHovered ? 0.26 : 0.2)
+        } else if showsCard {
+            base = isHovered ? Tokens.Chrome.cardHover : Tokens.Chrome.card
         } else if isSelected {
             // Waiting for the sliding card: no wash of its own under the pointer, so one card arrives, not a second box.
             base = nil
@@ -1629,8 +1631,18 @@ final class FolderRowView: SidebarRowView, NSTextFieldDelegate {
     private let chevron = NSImageView()
     private let folderIcon = NSImageView()
     var isOpen = true { didSet { if oldValue != isOpen { showChevron(turning: true) } } }
-    /// While a pinned page or tab is dragged over it: it lights up to say it will take it.
-    var isDropTarget = false { didSet { stateDidChange(animated: true) } }
+    /// While a pinned page or tab is dragged over it: it lights up to say it will take it. The fill eases in; a row
+    /// left behind clears at once, with no fade, so a fast sweep leaves no trail.
+    var isDropTarget = false {
+        didSet {
+            guard oldValue != isDropTarget else { return }
+            if !isDropTarget {
+                layer?.removeAnimation(forKey: "flashDropTarget0")
+                layer?.removeAnimation(forKey: "flashDropTarget1")
+            }
+            stateDidChange(animated: isDropTarget)
+        }
+    }
     var onRename: ((String) -> Void)?
     private var renameField: PlainTextField?
     var isRenaming: Bool { renameField != nil }
@@ -1825,6 +1837,35 @@ final class FolderRowView: SidebarRowView, NSTextFieldDelegate {
         }
         chevron.alphaValue = isHovered || !isOpen || isDropTarget ? 1 : 0.6
     }
+
+    /// A shut folder that a drag rests on flashes twice, so the wait before it opens is seen.
+    func flashDropTarget() {
+        guard isDropTarget, window != nil, !Tokens.Motion.reduceMotion, let layer else { return }
+        let base = cgColor(Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropAlpha))
+        let bright = cgColor(Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
+        for pulse in 0..<2 {
+            let flash = CABasicAnimation(keyPath: "backgroundColor")
+            flash.fromValue = base
+            flash.toValue = bright
+            flash.duration = Tokens.Motion.state
+            flash.autoreverses = true
+            flash.beginTime = CACurrentMediaTime() + Double(pulse) * Tokens.Motion.state * 2
+            flash.timingFunction = Tokens.Motion.easeOut
+            layer.add(flash, forKey: "flashDropTarget\(pulse)")
+        }
+        #if DEBUG
+        debugDropFlashes = 2
+        #endif
+    }
+
+    #if DEBUG
+    /// How many times the row has flashed as a drop target, for a script or test.
+    private(set) var debugDropFlashes = 0
+    /// The drop animations still running on the row, for a test: a row left behind keeps none.
+    var debugDropAnimations: [String] {
+        (layer?.animationKeys() ?? []).filter { $0 == "backgroundColor" || $0.hasPrefix("flashDropTarget") }
+    }
+    #endif
 
     func beginRename() {
         guard renameField == nil, let window else { return }
