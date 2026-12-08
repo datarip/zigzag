@@ -158,6 +158,38 @@ struct TabGroupRulesTests {
         }
     }
 
+    private func deleteKey(_ flags: NSEvent.ModifierFlags) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                         characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}", isARepeat: false, keyCode: 51)!
+    }
+
+    /// ⌘⌫ on a picked group closes every tab once, and one undo restores the group and its tabs.
+    @Test func commandDeleteClosesAPickedTabGroupOnce() throws {
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let tabs = (0..<3).map { Tab(url: URL(string: "https://example.com/group/\($0)")!, title: "\($0)", spaceID: space) }
+        manager.adopt(tabs, in: space)
+        manager.select(tabs[0])
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        defer { controller.window?.close() }
+        let group = try #require(manager.makeGroup(with: [tabs[0], tabs[1]], name: "G"))
+        controller.sidebar.list.reload(animated: false)
+        controller.sidebar.list.mark(groups: [group])
+        #expect(controller.pickedDeleteCards(in: controller.sidebar.list.marked).count == 1)
+
+        controller.sidebar.list.keyDown(with: deleteKey(.command))
+
+        #expect(tabs[0].isClosed)
+        #expect(tabs[1].isClosed)
+        #expect(manager.tabs(in: space).map(\.id) == [tabs[2].id])
+        #expect(controller.sidebarUndo.undoActionName == "Delete Tab")
+
+        controller.sidebarUndo.undo()
+        #expect(manager.tabs(in: space).map(\.title) == ["0", "1", "2"])
+        #expect(manager.group(group)?.name == "G")
+        #expect(manager.tabs(inGroup: group).map(\.title) == ["0", "1"])
+    }
+
     @Test func ungroupingLeavesTheTabsWhereTheyAre() throws {
         try window { manager, t in
             let id = try #require(manager.makeGroup(with: [t[1], t[2]], name: "G"))

@@ -373,7 +373,17 @@ extension SidebarMenus {
             Item(String(localized: "Edit…", comment: "Item in a live folder's menu in the sidebar: opens its sheet to change its name, source or how many pages it shows."), symbol: Symbol.edit) { controller.editLiveFolder(folder.id) },
             Item(changeIconTitle, symbol: Symbol.changeIcon) { controller.chooseFolderIcon(folder.id) },
         ]
-        let close = [Item(String(localized: "Delete Live Folder", comment: "Item in a live folder's menu in the sidebar: the folder and its pages go."), symbol: Symbol.remove, destructive: true) { controller.deleteLiveFolderWithUndo(folder.id) }]
+        var close: [NSMenuItem] = []
+        // Delete takes the whole pick: this live folder alone says so, several say how many.
+        if !controller.tabManager.isPrivate {
+            let picked = controller.pickedSidebarItems(including: .folder(folder.id))
+            let deleteCards = controller.pickedDeleteCards(in: picked)
+            if !deleteCards.isEmpty {
+                close.append(Item(SidebarMenus.deleteTitle(for: deleteCards), symbol: Symbol.remove, destructive: true) {
+                    controller.deleteCardsWithUndo(deleteCards)
+                })
+            }
+        }
         let result = menu([updated, problem, open, view, reading, edit, close])
         result.updates = MenuUpdates(changes: live.changed) { [weak controller] in
             guard let controller, let now = Library.shared.folder(folder.id), now.live != nil else { return nil }
@@ -407,8 +417,10 @@ extension SidebarMenus {
             view.append(Item(String(localized: "Open in Split View", comment: "Item in a pinned tab's context menu in the sidebar. Shows this pinned tab beside the current one."), symbol: Symbol.split) { controller.splitWithUndo(current, withBookmark: bookmark) })
         }
         var close: [NSMenuItem] = []
-        if let open {
-            close.append(Item(String(localized: "Unload Page", comment: "Item in a pinned tab's context menu in the sidebar. Unloads the page; the pinned tab stays."), symbol: Symbol.close) { controller.closeWithUndo(open, alone: true) })
+        let picked = controller.pickedSidebarItems(including: .bookmark(bookmark.id))
+        let pages = controller.pickedUnloadPages(picked)
+        if !pages.isEmpty {
+            close.append(Item(SidebarMenus.unloadTitle(pages.count), symbol: Symbol.close) { controller.closeManyWithUndo(pages) })
         }
         return menu([context, reading, page, view, close])
     }
