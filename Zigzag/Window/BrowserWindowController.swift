@@ -687,8 +687,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         // The target that line came from, so the landing is where the line showed.
         let resolved = drop ?? sidebar.list.externalDropTarget
         guard resolved != nil || overFavorites || overPinnedTiles else { return nil }
-        let landing = resolved.map { (section: $0.section, index: $0.index, folder: $0.folder) }
-            ?? (section: SidebarListView.Section.bookmarks, index: 0, folder: UUID?.none)
+        let landing = resolved.map { (section: $0.section, index: $0.index, folder: $0.folder, group: $0.group) }
+            ?? (section: SidebarListView.Section.bookmarks, index: 0, folder: UUID?.none, group: UUID?.none)
         let space = tabManager.currentSpaceID
         window?.makeKeyAndOrderFront(nil)
         // A pinned page whose page is open carries that page across profiles, so it asks the question a tab asks. The
@@ -726,9 +726,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                                         before: before, with: source)
             } else {
                 self.pageChange(SavePath.unsaveName) { [tabManager = self.tabManager] in
-                    // Into this space first, so it comes down among the tabs you're looking at.
+                    // Into this space first, so it comes down among the tabs you're looking at, in the group and
+                    // under the tab the line showed.
                     Library.shared.moveBookmark(bookmarkID, to: Int.max, in: space)
-                    tabManager.unbookmark(bookmarkID, toIndex: landing.index)
+                    tabManager.unbookmark(bookmarkID, toIndex: landing.index, under: landing.folder, group: landing.group)
                 }
             }
         }
@@ -742,6 +743,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                                 from source: BrowserWindowController) -> NSView? {
         guard !tabManager.isPrivate, !source.tabManager.isPrivate,
               drop.section == .bookmarks || drop.section == .tabs else { return nil }
+        // A group in the set stays one group, with the other rows around it.
+        if items.contains(where: { if case .tabGroup = $0 { true } else { false } }) {
+            return listMovePickedWithGroupToWindow(items, around: dragged, to: drop, from: source)
+        }
         // A live folder fills itself: a picked set never files pages into one.
         if let folder = drop.folder, Library.shared.folder(folder)?.live != nil { return nil }
         let space = tabManager.currentSpaceID
@@ -788,10 +793,300 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                     self.registerPinnedUndo(name: name, before: before, with: source)
                 }
             } else {
-                self.movePickedToTabs(items, at: drop.index, in: space)
+                self.movePickedToTabs(items, at: drop.index, in: space, group: drop.group, under: drop.folder)
             }
         }
         return landingRow(for: dragged)
+    }
+
+    // MARK: Tab groups across windows
+
+    /// Where a tab group was, to put it back: its name and fold state, its space and the place of its first tab,
+    /// and how its tabs were nested. A pinned folder keeps its pages and their order but not their parents, so the
+    /// way back reads the nesting from the group as it was before the move.
+    private struct GroupOrigin {
+        let group: TabGroup
+        let space: UUID
+        let index: Int
+        /// Each tab's parent, by tab id.
+        let parents: [UUID: UUID]
+        /// The tabs that were folded over their own nested tabs.
+        let collapsed: Set<UUID>
+    }
+
+    private func groupOrigin(_ id: UUID, in manager: TabManager) -> GroupOrigin? {
+        guard let group = manager.group(id), let first = manager.tabs(inGroup: id).first else { return nil }
+        let space = first.spaceID
+        let members = manager.tabs(inGroup: id)
+        return GroupOrigin(group: group, space: space,
+                           index: manager.tabs(in: space).firstIndex { $0 === first } ?? 0,
+                           parents: Dictionary(members.compactMap { tab in tab.parentID.map { (tab.id, $0) } },
+                                               uniquingKeysWith: { first, _ in first }),
+                           collapsed: Set(members.filter(\.isCollapsed).map(\.id)))
+    }
+
+    /// One cross-window group move undone once from either window that took part, as `CrossWindowPinnedUndo` does for
+    /// the pinned rows.
+    private final class CrossWindowGroupUndo {
+        var used = false
+    }
+
+    /// A tab group from another window, dropped where that window's line showed: among the tabs as one group with its
+    /// name, fold state, order and nested tabs, or among the pinned rows as one folder with its pages in order. One
+    /// change and one undo in both windows.
+    @discardableResult
+    func takeGroup(_ id: UUID, from source: BrowserWindowController, to drop: SidebarDrop,
+                   at screenPoint: NSPoint) -> NSView? {
+        guard !tabManager.isPrivate, !source.tabManager.isPrivate,
+              drop.section == .tabs || drop.section == .bookmarks,
+              let origin = groupOrigin(id, in: source.tabManager) else { return nil }
+        // A live folder fills itself: a group never files pages into one.
+        if drop.section == .bookmarks, let folder = drop.folder, Library.shared.folder(folder)?.live != nil { return nil }
+        let members = source.tabManager.tabs(inGroup: id)
+        guard !members.isEmpty else { return nil }
+        if drop.section == .bookmarks, let first = members.first, !source.tabManager.canPin(first) { return nil }
+        let space = tabManager.currentSpaceID
+        window?.makeKeyAndOrderFront(nil)
+        // The profile question is asked once, for every open page in the group.
+        confirmProfileCrossing(members.flatMap(source.tabManager.panes(of:)), count: members.count,
+                               from: origin.space, to: space) { [weak self] in
+            guard let self else { return }
+            self.landGroup(id, from: source, origin: origin, to: drop, in: space)
+        }
+        return drop.section == .tabs ? sidebar.list.groupRow(id) : nil
+    }
+
+    private func landGroup(_ id: UUID, from source: BrowserWindowController, origin: GroupOrigin,
+                           to drop: SidebarDrop, in space: UUID) {
+        let separate = tabManager.store !== source.tabManager.store
+        var folderID: UUID?
+        if drop.section == .bookmarks {
+            // The tabs come over first, then pin as one folder at the place the line showed.
+            if separate {
+                guard tabManager.takeGroup(origin.group, from: source.tabManager,
+                                           at: tabManager.tabs(in: space).count, in: space,
+                                           parents: origin.parents, collapsed: origin.collapsed) else { return }
+            }
+            guard let folder = tabManager.pinGroup(id, at: drop.index, in: space) else {
+                if separate {
+                    _ = source.tabManager.takeGroup(origin.group, from: tabManager, at: origin.index,
+                                                    in: origin.space, parents: origin.parents,
+                                                    collapsed: origin.collapsed)
+                }
+                return
+            }
+            // The drop's own place, so the new folder's rank is the line's too. moveFolder alone left the rank
+            // after the next folder's block.
+            Library.shared.movePinned(.folder(folder.id), to: drop, in: space)
+            folderID = folder.id
+        } else {
+            guard tabManager.takeGroup(origin.group, from: source.tabManager, at: drop.index, in: space,
+                                       parents: origin.parents, collapsed: origin.collapsed) else { return }
+        }
+        let name = drop.section == .bookmarks
+            ? Self.pinGroupUndoName
+            : String(localized: "Move Group", comment: "Undo action name, shown in the Edit menu as Undo Move Group.")
+        let token = CrossWindowGroupUndo()
+        let undo = { [weak self, weak source] in
+            guard let self, let source else { return }
+            if let folderID, let page = Library.shared.allBookmarkIDs(inFolder: folderID).first {
+                _ = self.tabManager.unbookmark(page, toIndex: 0, in: space)
+            }
+            // The nesting the folder could not keep comes back with the group as it was.
+            _ = source.tabManager.takeGroup(origin.group, from: self.tabManager, at: origin.index,
+                                            in: origin.space, parents: origin.parents,
+                                            collapsed: origin.collapsed)
+        }
+        for controller in [self, source] {
+            controller.sidebarUndo.registerUndo(withTarget: controller) { target in
+                guard !token.used else { return }
+                token.used = true
+                undo()
+                target.sidebarUndo.setActionName(name)
+            }
+            controller.sidebarUndo.setActionName(name)
+        }
+    }
+
+    /// A picked set with a tab group in it, carried in from another window: the group stays one group, the other rows
+    /// land around it in the list's order, and one undo takes the whole step back in either window.
+    @discardableResult
+    func listMovePickedWithGroupToWindow(_ items: [SidebarItem], around dragged: SidebarItem, to drop: SidebarDrop,
+                                         from source: BrowserWindowController) -> NSView? {
+        guard !tabManager.isPrivate, !source.tabManager.isPrivate,
+              drop.section == .tabs || drop.section == .bookmarks else { return nil }
+        if let folder = drop.folder, Library.shared.folder(folder)?.live != nil { return nil }
+        let space = tabManager.currentSpaceID
+        window?.makeKeyAndOrderFront(nil)
+        let open = pickedOpenPages(items, from: source)
+        confirmProfileCrossing(open, count: items.count, from: source.tabManager.currentSpaceID, to: space) { [weak self] in
+            guard let self else { return }
+            if drop.section == .tabs {
+                self.landPickedWithGroupInTabs(items, to: drop, from: source, in: space)
+            } else {
+                self.landPickedWithGroupInPinned(items, around: dragged, to: drop, from: source, in: space)
+            }
+        }
+        return landingRow(for: dragged)
+    }
+
+    private func landPickedWithGroupInTabs(_ items: [SidebarItem], to drop: SidebarDrop,
+                                           from source: BrowserWindowController, in space: UUID) {
+        let before = Library.shared.snapshot
+        var at = drop.index
+        var groups: [GroupOrigin] = []
+        var tabs: [(tab: Tab, space: UUID, index: Int)] = []
+        var unpinned: [(tab: Tab, bookmarkID: UUID)] = []
+        for item in items {
+            switch item {
+            case .tabGroup(let id):
+                guard let origin = groupOrigin(id, in: source.tabManager) else { continue }
+                guard tabManager.takeGroup(origin.group, from: source.tabManager, at: at, in: space,
+                                           parents: origin.parents, collapsed: origin.collapsed) else { continue }
+                groups.append(origin)
+                at += tabManager.tabs(inGroup: id).count
+            case .tab(let id):
+                guard let tab = source.tabManager.tab(with: id) ?? tabManager.tab(with: id) else { continue }
+                let home = tab.spaceID
+                let index = source.tabManager.tabs(in: home).firstIndex { $0 === tab } ?? at
+                if tabManager.tab(with: tab.id) !== tab {
+                    if tabManager.store !== source.tabManager.store {
+                        _ = tabManager.take(tab, from: source.tabManager, at: at, in: space)
+                    } else if tab.spaceID != space {
+                        tabManager.moveTabToSpace(tab, spaceID: space, at: at)
+                    }
+                } else if tab.spaceID == space {
+                    tabManager.move(tab, to: at)
+                } else {
+                    tabManager.moveTabToSpace(tab, spaceID: space, at: at)
+                }
+                tabs.append((tab, home, index))
+                at += 1
+            case .bookmark(let id):
+                if Library.shared.spaceID(ofBookmark: id) != space { Library.shared.moveBookmark(id, to: Int.max, in: space) }
+                if let tab = tabManager.unbookmark(id, toIndex: at) {
+                    unpinned.append((tab, id))
+                    at += 1
+                }
+            case .folder(let id):
+                for page in Library.shared.allBookmarkIDs(inFolder: id) {
+                    if Library.shared.spaceID(ofBookmark: page) != space { Library.shared.moveBookmark(page, to: Int.max, in: space) }
+                    if let tab = tabManager.unbookmark(page, toIndex: at) {
+                        unpinned.append((tab, page))
+                        at += 1
+                    }
+                }
+                Library.shared.removeFolder(id)
+            default:
+                continue
+            }
+        }
+        let token = CrossWindowGroupUndo()
+        let undo = { [weak self, weak source] in
+            guard let self, let source else { return }
+            for origin in groups {
+                _ = source.tabManager.takeGroup(origin.group, from: self.tabManager, at: origin.index,
+                                                in: origin.space, parents: origin.parents,
+                                                collapsed: origin.collapsed)
+            }
+            for record in tabs where self.tabManager.tab(with: record.tab.id) === record.tab {
+                _ = source.tabManager.take(record.tab, from: self.tabManager, at: record.index, in: record.space)
+            }
+            Library.shared.restore(before)
+            for record in unpinned where self.tabManager.tab(with: record.tab.id) === record.tab {
+                _ = self.tabManager.release(record.tab, toWindow: true)
+                // The other window may already show the pinned page again: one page, never two.
+                if source.tabManager.bookmarkTab(for: record.bookmarkID) == nil {
+                    source.tabManager.insertBookmarkTab(record.tab, bookmarkID: record.bookmarkID)
+                }
+            }
+        }
+        registerGroupUndo(name: String(localized: "Move Picked Rows", comment: "Undo action name, shown in the Edit menu as Undo Move Picked Rows."),
+                          token: token, with: source, undo: undo)
+    }
+
+    private func landPickedWithGroupInPinned(_ items: [SidebarItem], around dragged: SidebarItem, to drop: SidebarDrop,
+                                             from source: BrowserWindowController, in space: UUID) {
+        let before = Library.shared.snapshot
+        var groups: [(origin: GroupOrigin, folder: UUID)] = []
+        var tabs: [(bookmarkID: UUID, space: UUID, index: Int)] = []
+        var rows: [(from: SidebarItem, to: SidebarItem)] = []
+        for item in items {
+            switch item {
+            case .tabGroup(let id):
+                guard let origin = groupOrigin(id, in: source.tabManager) else { continue }
+                if tabManager.store !== source.tabManager.store {
+                    guard tabManager.takeGroup(origin.group, from: source.tabManager,
+                                               at: tabManager.tabs(in: space).count, in: space,
+                                               parents: origin.parents, collapsed: origin.collapsed) else { continue }
+                }
+                guard let folder = tabManager.pinGroup(id, at: Int.max, in: space) else { continue }
+                groups.append((origin, folder.id))
+                rows.append((item, .folder(folder.id)))
+            case .bookmark(let id):
+                if Library.shared.spaceID(ofBookmark: id) != space { Library.shared.moveBookmark(id, to: Int.max, in: space) }
+                rows.append((item, .bookmark(id)))
+            case .folder(let id):
+                if !Library.shared.folders(in: space).contains(where: { $0.id == id }) {
+                    Library.shared.moveFolder(id, to: Int.max, in: space, parent: nil)
+                }
+                rows.append((item, .folder(id)))
+            case .tab(let id):
+                guard let tab = source.tabManager.tab(with: id) ?? tabManager.tab(with: id) else { continue }
+                let home = tab.spaceID
+                let index = source.tabManager.tabs(in: home).firstIndex { $0 === tab } ?? 0
+                if tabManager.tab(with: tab.id) !== tab, tabManager.store !== source.tabManager.store {
+                    _ = tabManager.take(tab, from: source.tabManager, at: tabManager.tabs(in: space).count, in: space)
+                } else if tab.spaceID != space {
+                    tabManager.moveTabToSpace(tab, spaceID: space, at: tabManager.tabs(in: space).count)
+                }
+                if tab.bookmarkID == nil { tabManager.bookmarkTab(tab, at: Int.max, in: space, keepingGroup: false) }
+                guard let mark = tab.bookmarkID else { continue }
+                tabs.append((mark, home, index))
+                rows.append((item, .bookmark(mark)))
+            default:
+                continue
+            }
+        }
+        guard let primary = rows.first(where: { $0.from == dragged })?.to ?? rows.first?.to else { return }
+        _ = Library.shared.movePicked(rows.map(\.to), around: primary, to: drop, in: space)
+        let token = CrossWindowGroupUndo()
+        let undo = { [weak self, weak source] in
+            guard let self, let source else { return }
+            for record in groups {
+                if let page = Library.shared.allBookmarkIDs(inFolder: record.folder).first {
+                    _ = self.tabManager.unbookmark(page, toIndex: 0, in: space)
+                }
+                _ = source.tabManager.takeGroup(record.origin.group, from: self.tabManager,
+                                                at: record.origin.index, in: record.origin.space,
+                                                parents: record.origin.parents,
+                                                collapsed: record.origin.collapsed)
+            }
+            for record in tabs {
+                guard let tab = self.tabManager.unbookmark(record.bookmarkID, toIndex: 0, in: space) else { continue }
+                if self.tabManager.store !== source.tabManager.store {
+                    _ = source.tabManager.take(tab, from: self.tabManager, at: record.index, in: record.space)
+                } else if tab.spaceID != record.space {
+                    self.tabManager.moveTabToSpace(tab, spaceID: record.space, at: record.index)
+                }
+            }
+            Library.shared.restore(before)
+        }
+        registerGroupUndo(name: String(localized: "Move Picked Rows", comment: "Undo action name, shown in the Edit menu as Undo Move Picked Rows."),
+                          token: token, with: source, undo: undo)
+    }
+
+    private func registerGroupUndo(name: String, token: CrossWindowGroupUndo, with other: BrowserWindowController,
+                                   undo: @escaping () -> Void) {
+        for controller in [self, other] {
+            controller.sidebarUndo.registerUndo(withTarget: controller) { target in
+                guard !token.used else { return }
+                token.used = true
+                undo()
+                target.sidebarUndo.setActionName(name)
+            }
+            controller.sidebarUndo.setActionName(name)
+        }
     }
 
     /// A picked set of pinned rows only, dropped into this window's space from another window: every row moves to
@@ -870,12 +1165,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     /// A picked set dropped into this window's tabs: every tab moves there, and every picked pinned page comes down
     /// as a tab, in the selection's order, all in one change. A folder stays among the pinned rows and is left here.
-    private func movePickedToTabs(_ items: [SidebarItem], at index: Int, in space: UUID) {
+    /// `group` and the parent `under` come from the line the drop showed, so a set over another window's group joins
+    /// it as the row it was dropped on would.
+    private func movePickedToTabs(_ items: [SidebarItem], at index: Int, in space: UUID,
+                                  group: UUID? = nil, under parent: UUID? = nil) {
         #if DEBUG
-        zzDragLog("tabs items=\(items.count) index=\(index) space=\(space)")
+        zzDragLog("tabs items=\(items.count) index=\(index) space=\(space) group=\(group.map(\.uuidString) ?? "nil")")
         #endif
         pageChange(String(localized: "Move Picked Rows", comment: "Undo action name, shown in the Edit menu as Undo Move Picked Rows.")) { [self] in
             var at = index
+            var first = true
             for item in items {
                 switch item {
                 case .tab(let id):
@@ -886,16 +1185,27 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                     if Library.shared.spaceID(ofBookmark: id) != space {
                         Library.shared.moveBookmark(id, to: Int.max, in: space)
                     }
-                    if tabManager.unbookmark(id, toIndex: at) != nil { at += 1 }
+                    if tabManager.unbookmark(id, toIndex: at, under: first ? parent : nil, group: group) != nil {
+                        at += 1
+                        first = false
+                    }
                 case .folder(let id):
                     // A folder dropped among the tabs opens its pages there, in its own order, and leaves Pinned.
                     for page in Library.shared.allBookmarkIDs(inFolder: id) {
                         if Library.shared.spaceID(ofBookmark: page) != space {
                             Library.shared.moveBookmark(page, to: Int.max, in: space)
                         }
-                        if tabManager.unbookmark(page, toIndex: at) != nil { at += 1 }
+                        if tabManager.unbookmark(page, toIndex: at, under: first ? parent : nil, group: group) != nil {
+                            at += 1
+                            first = false
+                        }
                     }
                     Library.shared.removeFolder(id)
+                case .tabGroup(let id):
+                    // A group stays one group at the line: its tabs move with it.
+                    guard tabManager.group(id) != nil else { continue }
+                    tabManager.moveGroup(id, to: at, in: space)
+                    at += tabManager.tabs(inGroup: id).count
                 default:
                     continue
                 }
@@ -931,9 +1241,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         var found = openPages(ids, from: source)
         var seen = Set(found.map(\.id))
         for item in items {
-            guard case .tab(let id) = item else { continue }
-            for tab in [source.tabManager.tab(with: id), tabManager.tab(with: id)].compactMap({ $0 })
-            where seen.insert(tab.id).inserted { found.append(tab) }
+            switch item {
+            case .tabGroup(let id):
+                // The group's tabs are the pages the one profile question is asked for.
+                for tab in [source.tabManager.tabs(inGroup: id),
+                            tabManager.tabs(inGroup: id)].flatMap({ $0 })
+                where seen.insert(tab.id).inserted { found.append(tab) }
+            case .tab(let id):
+                for tab in [source.tabManager.tab(with: id), tabManager.tab(with: id)].compactMap({ $0 })
+                where seen.insert(tab.id).inserted { found.append(tab) }
+            default:
+                break
+            }
         }
         return found
     }
@@ -956,9 +1275,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func listFavoriteTabInWindow(_ tab: Tab, controller: BrowserWindowController) -> Bool {
         guard !tabManager.isPrivate, !controller.tabManager.isPrivate else { return false }
         let index = sidebar.favorites.dropIndex
+        let space = tabManager.currentSpaceID
         window?.makeKeyAndOrderFront(nil)
-        controller.move([tab], to: self, at: 0)
-        favoriteWithUndo(tab, at: index)
+        // The tab leaves its window for this one, so a profile crossing is asked before it moves.
+        confirmProfileCrossing([tab], count: 1, from: tab.spaceID, to: space) { [weak self, weak controller] in
+            guard let self, let controller else { return }
+            self.sidebar.favorites.isDropTarget = false
+            controller.move([tab], to: self, at: 0)
+            self.favoriteWithUndo(tab, at: index)
+        }
         return true
     }
 
@@ -969,9 +1294,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let space = tabManager.currentSpaceID
         let index = pinnedIndex(forTile: sidebar.pinnedTiles.dropIndex, moving: [])
         window?.makeKeyAndOrderFront(nil)
-        if tabManager.tab(with: tab.id) !== tab { source.move([tab], to: self, at: 0) }
-        pageChange(String(localized: "Pin Tab", comment: "Undo action name, shown in the Edit menu as Undo Pin Tab.")) {
-            self.tabManager.bookmarkTab(tab, at: index, in: space, keepingGroup: false)
+        // The tab leaves its window for this one, so a profile crossing is asked before it moves.
+        confirmProfileCrossing([tab], count: 1, from: tab.spaceID, to: space) { [weak self, weak source] in
+            guard let self else { return }
+            self.sidebar.pinnedTiles.isDropTarget = false
+            if self.tabManager.tab(with: tab.id) !== tab { source?.move([tab], to: self, at: 0) }
+            self.pageChange(String(localized: "Pin Tab", comment: "Undo action name, shown in the Edit menu as Undo Pin Tab.")) {
+                self.tabManager.bookmarkTab(tab, at: index, in: space, keepingGroup: false)
+            }
         }
         return true
     }
@@ -4564,6 +4894,22 @@ extension BrowserWindowController: SidebarDelegate {
         }
     }
 
+    /// A group dropped at the line's own place. Its pages and its folder take the gap the line showed, so a folder row
+    /// below the gap cannot pull the new folder past its whole block.
+    func listPinGroup(_ id: UUID, to drop: SidebarDrop, in spaceID: UUID) {
+        guard !tabManager.isPrivate, let first = tabManager.tabs(inGroup: id).first, tabManager.canPin(first) else { return }
+        let tabs = tabManager.tabs(inGroup: id)
+        confirmProfileCrossing(tabs.flatMap(tabManager.panes(of:)), count: tabs.count,
+                               from: tabs.first?.spaceID ?? tabManager.currentSpaceID, to: spaceID) { [weak self] in
+            guard let self else { return }
+            Tutorial.complete("pin")
+            pageChange(Self.pinGroupUndoName) { [tabManager] in
+                guard let folder = tabManager.pinGroup(id, at: drop.index, in: spaceID) else { return }
+                Library.shared.movePinned(.folder(folder.id), to: drop, in: spaceID)
+            }
+        }
+    }
+
     /// Turns a bookmark back into a tab, undoably. Half of a pinned split unpins the pair.
     func unbookmarkWithUndo(_ bookmarkID: UUID, to index: Int?) {
         pageChange(SavePath.unsaveName) { [tabManager] in tabManager.unbookmark(bookmarkID, toIndex: index) }
@@ -4712,6 +5058,11 @@ extension BrowserWindowController: SidebarDelegate {
             guard let tab = tabManager.bookmarkTab(for: id), seen.insert(tab.id).inserted else { continue }
             open.append(tab)
         }
+        for item in items {
+            guard case .tabGroup(let id) = item else { continue }
+            for tab in tabManager.tabs(inGroup: id).flatMap(tabManager.panes(of:))
+            where seen.insert(tab.id).inserted { open.append(tab) }
+        }
         confirmProfileCrossing(open, count: items.count, from: tabManager.currentSpaceID, to: spaceID) { [weak self] in
             self?.movePickedNow(items, around: dragged, to: drop, in: spaceID)
         }
@@ -4738,6 +5089,10 @@ extension BrowserWindowController: SidebarDelegate {
                     case .folder(let id):
                         if !Library.shared.folders(in: spaceID).contains(where: { $0.id == id }) {
                             Library.shared.moveFolder(id, to: Int.max, in: spaceID, parent: nil)
+                        }
+                    case .tabGroup(let id):
+                        if self.tabManager.tabs(inGroup: id).first?.spaceID != spaceID {
+                            self.tabManager.moveGroup(id, to: Int.max, in: spaceID)
                         }
                     default: break
                     }
@@ -4774,6 +5129,14 @@ extension BrowserWindowController: SidebarDelegate {
                     let row = SidebarItem.bookmark(bookmarkID)
                     pinned.append(row)
                     if item == dragged { primary = row }
+                case .tabGroup(let id):
+                    // A picked group pins as one folder, and the place transaction moves it with the rest.
+                    guard tabManager.group(id) != nil,
+                          let folder = tabManager.pinGroup(id, at: Library.shared.bookmarks(in: spaceID).count,
+                                                           in: spaceID) else { continue }
+                    let row = SidebarItem.folder(folder.id)
+                    pinned.append(row)
+                    if item == dragged { primary = row }
                 default:
                     continue
                 }
@@ -4792,6 +5155,10 @@ extension BrowserWindowController: SidebarDelegate {
         case .folder(let id):
             if !Library.shared.folders(in: spaceID).contains(where: { $0.id == id }) {
                 Library.shared.moveFolder(id, to: Int.max, in: spaceID, parent: nil)
+            }
+        case .tabGroup(let id):
+            if tabManager.tabs(inGroup: id).first?.spaceID != spaceID {
+                tabManager.moveGroup(id, to: Int.max, in: spaceID)
             }
         default:
             break
@@ -5007,7 +5374,8 @@ extension BrowserWindowController: SidebarDelegate {
     /// Tabs into another window's list at `index` (#167), pages and all, as they are: the window they land in shows
     /// the first and comes forward, and one ⌘Z there sends them back to where they were. A window the move leaves
     /// with no tabs closes, as in Chrome (`closeIfEmptied`).
-    func move(_ tabs: [Tab], to target: BrowserWindowController, at index: Int) {
+    func move(_ tabs: [Tab], to target: BrowserWindowController, at index: Int,
+              group: UUID? = nil, parent: UUID? = nil) {
         let moving = tabs.filter { !$0.isClosed && $0.bookmarkID == nil && tabManager.tab(with: $0.id) === $0 }
         guard target !== self, let first = moving.first else { return }
         // Sharing windows (#162) already have them; show the first.
@@ -5016,12 +5384,22 @@ extension BrowserWindowController: SidebarDelegate {
             return
         }
         let places = moving.map { tab in (tab, tabManager.tabs(in: tab.spaceID).firstIndex { $0 === tab } ?? 0) }
+        // The hierarchy between the tabs that move goes with them. `take` places each at the top, so put the
+        // parents back after they are all in.
+        let parents = Dictionary(moving.compactMap { tab in tab.parentID.map { (tab.id, $0) } },
+                                 uniquingKeysWith: { first, _ in first })
         let home = moveHome
         home.window = self
         home.frame = window?.frame
         home.space = tabManager.currentSpaceID
         // Each in at the same place, last first, so they keep their order.
-        for tab in moving.reversed() { transfer(tab, to: target, at: index) }
+        for tab in moving.reversed() { transfer(tab, to: target, at: index, group: group, parent: parent) }
+        for tab in moving {
+            if let parent = parents[tab.id], target.tabManager.tab(with: parent) != nil {
+                target.tabManager.tab(with: tab.id)?.parentID = parent
+            }
+        }
+        target.tabManager.structureChanged()
         // The first is the one on screen there, whatever came in after it.
         if target.tabManager.selectedTab !== first { target.tabManager.select(first) }
         target.window?.makeKeyAndOrderFront(nil)
@@ -5044,6 +5422,13 @@ extension BrowserWindowController: SidebarDelegate {
             for (tab, index) in back.sorted(by: { $0.1 < $1.1 }) where target.tabManager.tab(with: tab.id) === tab {
                 target.transfer(tab, to: source, at: index)
             }
+            // The hierarchy comes back with them, as it left.
+            for (tab, _) in back {
+                if let parent = parents[tab.id], source.tabManager.tab(with: parent) != nil {
+                    source.tabManager.tab(with: tab.id)?.parentID = parent
+                }
+            }
+            source.tabManager.structureChanged()
             source.window?.makeKeyAndOrderFront(nil)
             target.closeIfEmptied()
         }
@@ -5060,8 +5445,9 @@ extension BrowserWindowController: SidebarDelegate {
     }
 
     /// A tab into another window's list (`TabManager.take`); extensions hear it left this window for that one.
-    private func transfer(_ tab: Tab, to target: BrowserWindowController, at index: Int) {
-        let moved = target.tabManager.take(tab, from: tabManager, at: index)
+    private func transfer(_ tab: Tab, to target: BrowserWindowController, at index: Int,
+                          group: UUID? = nil, parent: UUID? = nil) {
+        let moved = target.tabManager.take(tab, from: tabManager, at: index, group: group, parent: parent)
         if #available(macOS 15.4, *) {
             for (page, place) in moved { ExtensionCenter.tabMoved(page, from: place, in: self) }
         }
@@ -5220,6 +5606,25 @@ extension BrowserWindowController: SidebarDelegate {
     func listDropOnFavorites(_ items: [SidebarItem], dragged: SidebarItem) -> Bool {
         if sidebar.pinnedTiles.isDropTarget { return dropOnPinnedTiles(items, dragged: dragged) }
         guard sidebar.favorites.isDropTarget, !tabManager.isPrivate else { return false }
+        // A pinned page from another profile moves out of its space into this profile's Favorites. Ask first, as a
+        // tab does, and leave it where it was until the answer.
+        if let bookmarkID = items.compactMap({ item -> UUID? in
+            if case .bookmark(let id) = item, !Library.shared.isFavorite(id) { return id }
+            return nil
+        }).first,
+           let source = Library.shared.spaceID(ofBookmark: bookmarkID),
+           Library.shared.profileID(ofSpace: source) != tabManager.profile.id {
+            let index = sidebar.favorites.dropIndex
+            sidebar.favorites.isDropTarget = false
+            sidebar.favorites.hasReservedSlot = false
+            confirmProfileCrossing(pinned: bookmarkID, from: source, to: tabManager.currentSpaceID) { [weak self] in
+                guard let self else { return }
+                self.pageChange(String(localized: "Add to Favorites", comment: "Undo action name, shown in the Edit menu as Undo Add to Favorites.")) {
+                    self.tabManager.favoriteBookmark(bookmarkID, at: index)
+                }
+            }
+            return true
+        }
         let index = sidebar.favorites.dropIndex, split = sidebar.favorites.splitTarget
         sidebar.favorites.isDropTarget = false
         sidebar.favorites.hasReservedSlot = false
@@ -5462,15 +5867,20 @@ extension BrowserWindowController: SidebarDelegate {
         }
     }
 
-    func listMoveToWindow(_ tabs: [Tab], controller: BrowserWindowController, index: Int) -> Bool {
+    func listMoveToWindow(_ tabs: [Tab], controller: BrowserWindowController, index: Int,
+                          group: UUID?, parent: UUID?) -> Bool {
         guard !tabManager.isPrivate, !controller.tabManager.isPrivate else { return false }
         controller.window?.makeKeyAndOrderFront(nil)
         let space = controller.tabManager.currentSpaceID
+        let nesting: TabManager.Nesting = tabs.count == 1 && parent != nil ? .under(parent) : .fit
+        // A tab that brings its nested tabs into a group joins it whole: every moving tab takes the group, and the
+        // hierarchy between them is put back as it was.
+        let grouping: TabManager.Grouping = group != nil ? .into(group) : .fit
         controller.confirmProfileCrossing(tabs.flatMap(tabManager.panes(of:)), count: tabs.count,
                                           from: tabManager.currentSpaceID, to: space) { [weak self, weak controller] in
             guard let self, let controller else { return }
             guard controller.tabManager.store === self.tabManager.store, let first = tabs.first else {
-                self.move(tabs, to: controller, at: index)
+                self.move(tabs, to: controller, at: index, group: group, parent: parent)
                 return
             }
             // Sharing windows (#162): move to the same list position in that window's space and show the first.
@@ -5479,7 +5889,12 @@ extension BrowserWindowController: SidebarDelegate {
                 for tab in tabs.reversed() where !tab.isClosed && tab.bookmarkID == nil {
                     // Index counted with the tab still in the list, as the other window draws it; moves count without.
                     let at = controller.tabManager.tabs(in: space).firstIndex { $0 === tab } ?? Int.max
-                    if tab.spaceID == space { controller.tabManager.move(tab, to: at < index ? index - 1 : index) } else { controller.tabManager.move(tab, to: index, in: space) }
+                    let to = at < index ? index - 1 : index
+                    if tab.spaceID == space {
+                        controller.tabManager.move(tab, to: to, nesting: nesting, grouping: grouping)
+                    } else {
+                        controller.tabManager.move(tab, to: index, in: space, nesting: nesting, grouping: grouping)
+                    }
                 }
             }
             self.hand(first, to: controller)
@@ -5499,11 +5914,14 @@ extension BrowserWindowController: SidebarDelegate {
         guard !tabManager.isPrivate, !source.tabManager.isPrivate,
               tabManager.canPin(tab, keepingGroup: false) else { return nil }
         let space = tabManager.currentSpaceID
+        let sourceSpace = tab.spaceID
         window?.makeKeyAndOrderFront(nil)
-        // Another window's own list: the tab comes here first, then pins. Shared windows already have it.
-        if tabManager.tab(with: tab.id) !== tab { source.move([tab], to: self, at: 0) }
-        confirmProfileCrossing([tab], to: space) { [weak self] in
+        // The profile question comes before the tab leaves its window. Moving it first changed its home profile, so
+        // the question could see no crossing and never appear.
+        confirmProfileCrossing([tab], from: sourceSpace, to: space) { [weak self] in
             guard let self else { return }
+            // Another window's own list: the tab comes here first, then pins. Shared windows already have it.
+            if self.tabManager.tab(with: tab.id) !== tab { source.move([tab], to: self, at: 0) }
             self.pageChange(String(localized: "Pin Tab", comment: "Undo action name, shown in the Edit menu as Undo Pin Tab.")) {
                 self.tabManager.bookmarkTab(tab, at: drop.index, in: space, keepingGroup: false)
                 guard let bookmarkID = tab.bookmarkID else { return }

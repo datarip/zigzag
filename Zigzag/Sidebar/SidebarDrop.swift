@@ -405,6 +405,21 @@ nonisolated struct DragSnapshot {
         if let shownBelow, isInside(shownBelow.item, folder: folderID) { return nil }
         let place = folderEnd[folderID] ?? index
         let folderRow: Bool = if case .folder = rawAbove.item { true } else { false }
+        // A page at the end of nested folders sits at the end of each of their blocks too. The pointer's own place
+        // can pick any of their levels, so a row can land as a sibling of the inner folder, not only inside it or
+        // past the outermost block.
+        if !folderRow {
+            var parent: UUID? = folderID
+            var level = rawAbove.depth
+            while let folder = parent, level > 0 {
+                if setIn(level) {
+                    return BoundaryLanding(level: level, folder: folder, index: place,
+                                           above: shownAbove, below: shownBelow)
+                }
+                parent = folderParent[folder]
+                level -= 1
+            }
+        }
         let inside = folderRow ? (folderDepth[folderID] ?? 0) + 1 : rawAbove.depth
         if setIn(inside) {
             return BoundaryLanding(level: inside, folder: folderID, index: place, above: shownAbove, below: shownBelow)
@@ -655,9 +670,10 @@ nonisolated struct TabDropSnapshot {
 
         // 2. The middle band of a row: a tab opens side by side, and a single tab over a group row joins that group.
         // The carried rows stay in their places, faint, and take nothing. A group goes between groups and nested runs,
-        // never inside one, so it has no middle-band offer.
-        let hit = allowsOnto ? [rawAbove, rawBelow].compactMap { $0 }
-            .first { pointer.y >= $0.frame.minY && pointer.y <= $0.frame.maxY } : nil
+        // never inside one, so it has no middle-band offer. A tab from another window cannot split, but a group row
+        // still takes it whole: the tab joins as the group's last tab, as the gap under the row does.
+        let hit = [rawAbove, rawBelow].compactMap { $0 }
+            .first { pointer.y >= $0.frame.minY && pointer.y <= $0.frame.maxY }
         if let hit, kind != .group, !carried.contains(hit.item) {
             let band: RowBand = if case .tabGroup = hit.item {
                 RowBand.band(of: pointer, in: hit.frame, edge: RowBand.folderEdge)
@@ -666,12 +682,19 @@ nonisolated struct TabDropSnapshot {
             }
             if band == .onto {
                 switch hit.item {
-                case .tab(let id):
+                case .tab(let id) where allowsOnto:
                     return SidebarDrop(section: .tabs, index: listIndex(atOrAfter: boundary), folder: nil,
                                        place: .onto(.tab(id)))
-                case .tabGroup(let id) where takesGroup:
+                case .tabGroup(let id) where allowsOnto && takesGroup:
                     return SidebarDrop(section: .tabs, index: listIndex(atOrAfter: boundary), folder: nil,
                                        place: .onto(.tabGroup(id)))
+                case .tabGroup(let id):
+                    // A tab carried from another window has no middle offer here; the group row still takes it, as
+                    // it takes a pinned page or a favorite, as the gap under the row does.
+                    let end = groupRun(id)?.end ?? listIndex(atOrAfter: boundary)
+                    let next = rows.firstIndex(of: hit).flatMap { $0 + 1 < rows.count ? rows[$0 + 1] : nil }
+                    return SidebarDrop(section: .tabs, index: end, folder: nil, group: id,
+                                       place: .gap(above: hit.item, below: next?.item, depth: 1))
                 default:
                     break
                 }
@@ -700,9 +723,13 @@ nonisolated struct TabDropSnapshot {
 
         // 4. The line's step, as the landed row would be set in: the group's step, then the parent's.
         let depth = (group == nil ? 0 : 1) + (parent.map { TabTree.shownLevel((levels[$0] ?? 0) + 1) } ?? 0)
+        // The gap's own place in the list, whatever was picked up and from where. The gap right under an open
+        // group's row is above its first tab, so a row dropped there goes in first; under a folded group the hidden
+        // tabs already count, so it goes in last. The line and the landing read this one index.
+        let index = listIndex(atOrAfter: gap)
         // The parent and the group are stored with the drop, so the line and the landing read one answer. For tabs
         // `folder` is the tab the row goes under; nil is the top level.
-        return SidebarDrop(section: .tabs, index: listIndex(atOrAfter: gap), folder: parent, group: group,
+        return SidebarDrop(section: .tabs, index: index, folder: parent, group: group,
                            place: .gap(above: above?.item, below: below?.item, depth: depth))
     }
 
@@ -715,6 +742,8 @@ nonisolated struct TabDropSnapshot {
     /// this is the one place the line and the drop read it.
     func tabGapParent(above: SidebarItem?, below: SidebarItem?, pointerX: CGFloat = 0, grabbedAt: CGFloat? = nil,
                       grabDepth: Int = 0) -> UUID? {
+        // A group row goes between groups and tabs, never under a tab or inside another group.
+        guard kind != .group else { return nil }
         // Just under a group row: its first slot, top level.
         if case .tabGroup? = above { return nil }
         let before: UUID? = if case .tab(let id)? = above { id } else { nil }
@@ -730,8 +759,11 @@ nonisolated struct TabDropSnapshot {
             let x = SidebarListView.nestX(pointer: pointerX, grabbedAt: grabbedAt, depth: grabDepth)
             setIn = { level in SidebarListView.setsIn(x, depth: level + inGroup) }
         } else {
-            // A row from another window has no pick-up here: its gaps follow the rows, and so do the line and drop.
-            setIn = { _ in false }
+            // A row from another window has no pick-up point. Its own place past the row's child indent by half a
+            // step picks the level, so moving right nests under the tab above, inside a group or at the top level.
+            // A group's tabs are set in one more step, as the tab branch above has it: one step joins the group,
+            // two nest under its tab.
+            setIn = { level in SidebarListView.setsIn(pointerX, depth: level + inGroup) }
         }
         return TabTree.dropParent(before: before, after: after, in: nodes, nests: nestsHere, setIn: setIn)
     }
@@ -746,23 +778,42 @@ nonisolated struct TabDropSnapshot {
     /// tab, only when the pointer is set in to its level, as beta 6 had it. Nil when none.
     func tabGapGroup(above: SidebarItem?, below: SidebarItem?, parent: UUID?, pointerX: CGFloat = 0,
                      grabbedAt: CGFloat? = nil, grabDepth: Int = 0) -> UUID? {
+        // A group row is never set inside another group.
+        guard kind != .group else { return nil }
         if let parent { return groups[parent] }
         let groupBelow: UUID? = if case .tab(let id)? = below { groups[id] } else { nil }
+        // A tab of this list sets in by how far it moved across since pick-up. One from another window has no
+        // pick-up point here, so its own place past the group's child indent by half a step picks the level.
+        let x = grabbedAt.map { SidebarListView.nestX(pointer: pointerX, grabbedAt: $0, depth: grabDepth) } ?? pointerX
+        func setIn() -> Bool { SidebarListView.setsIn(x, depth: 1) }
         switch above {
         case .tabGroup(let id)?:
-            // A folded group row shows only the tab you're on: only above that one tab does it take a gap.
-            return openGroups[id] == true || groupBelow == id ? id : nil
+            // An open group takes the gap under its row, and so does the one tab a folded group keeps on show. A
+            // folded group takes it too when the pointer is set in to its tab level, so a tab can land as its last.
+            if openGroups[id] == true || groupBelow == id { return id }
+            return setIn() ? id : nil
         case .tab(let id)?:
             // Between two of the group's own tabs it stays in the group. After its last one, a set-in pointer keeps
             // it there; a pointer short of the step leaves the group.
             guard let group = groups[id] else { return nil }
             if groupBelow == group { return group }
-            guard let grabbedAt else { return nil }
-            let x = SidebarListView.nestX(pointer: pointerX, grabbedAt: grabbedAt, depth: grabDepth)
-            return SidebarListView.setsIn(x, depth: 1) ? group : nil
+            return setIn() ? group : nil
         default:
             return nil
         }
+    }
+
+    /// Where a group's tabs start and end in the tab list: the first tab's place and one past the last. Nil for a
+    /// group with no tab in the list.
+    private func groupRun(_ id: UUID) -> (start: Int, end: Int)? {
+        var start: Int?
+        var end: Int?
+        for (position, tab) in list.enumerated() where groups[tab] == id {
+            if start == nil { start = position }
+            end = position + 1
+        }
+        guard let start, let end else { return nil }
+        return (start, end)
     }
 
     /// Whether the gap above row `row` is outside every group and nested run: a group lands only at such a gap.

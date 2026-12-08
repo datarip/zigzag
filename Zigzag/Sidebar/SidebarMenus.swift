@@ -981,7 +981,11 @@ extension BrowserWindowController {
         guard let name = Library.shared.space(spaceID)?.name else { return }
         let tabs = markedTabRows(items)
         let pins = markedPinRows(items)
-        let open = tabs + pins.compactMap { tabManager.bookmarkTab(for: $0) }
+        let groups = items.flatMap { item -> [Tab] in
+            guard case .tabGroup(let id) = item else { return [] }
+            return tabManager.tabs(inGroup: id).flatMap(tabManager.panes(of:))
+        }
+        let open = tabs + pins.compactMap { tabManager.bookmarkTab(for: $0) } + groups
         confirmProfileCrossing(open, count: items.count, from: tabManager.currentSpaceID, to: spaceID) { [weak self] in
             self?.moveMarkedNow(items, tabs: tabs, pins: pins, to: spaceID, name: name)
         }
@@ -998,8 +1002,13 @@ extension BrowserWindowController {
             for id in self.markedFolderRows(items) {
                 Library.shared.moveFolder(id, to: Int.max, in: spaceID, parent: nil)
             }
+            for item in items {
+                guard case .tabGroup(let id) = item else { continue }
+                self.tabManager.moveGroup(id, to: Int.max, in: spaceID)
+            }
         }
-        if tabs.isEmpty {
+        let hasGroups = items.contains { if case .tabGroup = $0 { true } else { false } }
+        if tabs.isEmpty, !hasGroups {
             // Pinned rows only: the library is shared, so every window registers the one undo and ⌘Z works in any.
             libraryChangeEverywhere(undoName) { Library.shared.together(movePinned) }
         } else {

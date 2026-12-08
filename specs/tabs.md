@@ -523,6 +523,15 @@
   Test: OwnWindowTabsTests.aMovedTabLeavesOneWindowForTheOtherAsItIs
 - Drag a split to another window → it moves whole and stays a split.
   Test: OwnWindowTabsTests.aSplitMovesWholeAndStaysASplit
+- Drag a pinned page from another window into its tab group → on the group's row it goes in at the group's end, as on a folder's row; at the gap under an open group's row, above its first tab, it goes in first; at the gap below its last tab, set in one step it joins as the last tab, and a further step nests it under that tab. One or several picked land in that order.
+  Test: CrossWindowGroupJoiningTests.aPinnedPageFromAnotherWindowBelowTheGroupLineJoinsIt
+  Test: CrossWindowGroupJoiningTests.aPinnedPageAboveAnOpenGroupsFirstTabLandsFirst
+  Test: CrossWindowGroupJoiningTests.aPinnedPageBelowAnOpenGroupsLastTabLandsInsideAsItsLast
+  Test: CrossWindowGroupJoiningTests.aPinnedPageBelowAnOpenGroupsLastTabNestsUnderItPastTwoSteps
+  Test: TabGroupDragWindowTests.aPinnedPageAboveAnOpenGroupsFirstTabInItsOwnWindowLandsFirst
+- Drag a tab from another window at the gap under an open group's row → it goes in above the group's first tab, where the line showed, and the group row still draws above it; below the group's last tab, one step in joins the group and a further step nests under that tab.
+  Test: CrossWindowGroupJoiningTests.aTabFromAnotherWindowBelowAnOpenGroupRowJoinsIt
+  Test: CrossWindowNestedLandingTests.aTabFromAnotherWindowNestsUnderAGroupsTab
 
 ## Touch
 - Touch and hold a row → its menu opens where the finger is, the same one a right-click opens.

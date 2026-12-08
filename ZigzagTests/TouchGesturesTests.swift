@@ -2518,7 +2518,8 @@ final class TouchListHost: SidebarListDelegate {
     func listSetNestedTabsCollapsed(_ tab: Tab, _ collapsed: Bool) {}
     func listSwitchSpaceDuringDrag(_ spaceID: UUID) {}
     func listDropOutside(_ tabs: [Tab], at screenPoint: NSPoint) -> Bool { false }
-    func listMoveToWindow(_ tabs: [Tab], controller: BrowserWindowController, index: Int) -> Bool { false }
+    func listMoveToWindow(_ tabs: [Tab], controller: BrowserWindowController, index: Int,
+                          group: UUID?, parent: UUID?) -> Bool { false }
     func listFavoriteTabInWindow(_ tab: Tab, controller: BrowserWindowController) -> Bool { false }
     func listMovePinned(_ item: SidebarItem, to drop: SidebarDrop, in spaceID: UUID) {}
     func listMovePicked(_ items: [SidebarItem], around dragged: SidebarItem, to drop: SidebarDrop, in spaceID: UUID) {}
