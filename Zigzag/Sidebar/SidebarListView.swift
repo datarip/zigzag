@@ -501,6 +501,14 @@ final class SidebarListView: NSView {
     var isDragging: Bool { drag != nil }
     private let rowGap: CGFloat = Tokens.Sidebar.rowGap
 
+    /// Row ids a drag opened from shut, by kind: a folder closes through `listSetFolderOpen`, a tab group through
+    /// `listSetGroupOpen`. One pass over both closes what the pointer has left.
+    struct OpenedRows: Equatable {
+        var folders: Set<UUID> = []
+        var groups: Set<UUID> = []
+        var isEmpty: Bool { folders.isEmpty && groups.isEmpty }
+    }
+
     struct DragState {
         let item: SidebarItem
         let view: NSView
@@ -564,6 +572,9 @@ final class SidebarListView: NSView {
         var originGroup: UUID?
         /// Group row the dragged tab hovers; dropping adds it to that group.
         var groupTarget: UUID?
+        /// The folder and group rows this drag opened from shut, to close again if the pointer leaves them without a
+        /// drop. Kept apart by kind so each closes through its own setter.
+        var autoOpened = OpenedRows()
         /// False for Zigzag's own views (#472): Pinned, its folders and the favorites don't take them.
         var pinnable = true
     }
@@ -579,6 +590,8 @@ final class SidebarListView: NSView {
     private var externalSnapshot: TabDropSnapshot?
     /// The pinned rows' snapshot for a tab from another window over the pinned section: it can land there now.
     private var externalPinnedSnapshot: DragSnapshot?
+    /// The folder and group rows an outside drag opened from shut in this list, to close again when it leaves them.
+    private var externalAutoOpened = OpenedRows()
     /// The group row a tab from another window rests on: it lights and springs open like a shut folder, without
     /// changing where that tab would land.
     private var externalGroupRow: UUID?
@@ -1431,6 +1444,8 @@ final class SidebarListView: NSView {
         folderTargetWork?.cancel()
         folderTargetWork = nil
         pendingFolderTarget = id
+        // Any wait belonged to the row the pointer has left.
+        cancelFolderSpring()
         if id != shownFolderTarget { lightFolderTarget(nil) }
         guard let id else { return }
         tapForTarget()
@@ -1439,6 +1454,7 @@ final class SidebarListView: NSView {
                 guard let self, self.pendingFolderTarget == id else { return }
                 self.folderTargetWork = nil
                 self.lightFolderTarget(id)
+                self.restOnTarget(id)
             }
         }
         folderTargetWork = work
@@ -1454,6 +1470,79 @@ final class SidebarListView: NSView {
             guard let row = view as? FolderRowView, let rowID = Self.folderRowID(item) else { continue }
             row.isDropTarget = rowID == id
         }
+    }
+
+    /// A drag resting on a shut folder or tab group: light it, flash it twice, and open it after 0.8 seconds so the
+    /// pointer can go in among its rows. The same wait and flash serve a row from this list and one from another
+    /// window. A group opens through its own setter, as a folder does.
+    private func restOnTarget(_ id: UUID?) {
+        guard let id else {
+            cancelFolderSpring()
+            return
+        }
+        let group = manager?.group(id)
+        let folder = group == nil ? Library.shared.folder(id) : nil
+        guard group?.isOpen == false || folder?.isOpen == false else {
+            cancelFolderSpring()
+            return
+        }
+        guard springFolderID != id else { return }
+        cancelFolderSpring()
+        let rowItem: SidebarItem = group == nil ? .folder(id) : .tabGroup(id)
+        (rows[rowItem] as? FolderRowView)?.flashDropTarget()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let isGroup = self.manager?.group(id) != nil
+                if self.drag != nil {
+                    let target = isGroup ? self.drag?.groupTarget : self.drag?.folderTarget
+                    guard target == id else { return }
+                } else {
+                    let target = isGroup
+                        ? self.groupTarget(of: self.externalDrop) ?? self.externalGroupRow
+                        : self.folderTarget(of: self.externalFavoriteDrop) ?? self.folderTarget(of: self.externalDrop)
+                    guard target == id else { return }
+                }
+                if isGroup {
+                    guard let group = self.manager?.group(id), !group.isOpen else { return }
+                    if self.drag != nil {
+                        self.drag?.autoOpened.groups.insert(id)
+                    } else {
+                        self.externalAutoOpened.groups.insert(id)
+                    }
+                    self.delegate?.listSetGroupOpen(id, true)
+                } else {
+                    guard let folder = Library.shared.folder(id), !folder.isOpen else { return }
+                    if self.drag != nil {
+                        self.drag?.autoOpened.folders.insert(id)
+                    } else {
+                        self.externalAutoOpened.folders.insert(id)
+                    }
+                    self.delegate?.listSetFolderOpen(id, true)
+                }
+                // The list leaves a library change alone while a drag runs, so it is rebuilt here: the opened row's
+                // children show, and the target is resolved again at the pointer. A scroll re-resolves through the
+                // same path.
+                if let point = self.lastDragWindowPoint {
+                    self.refreshDrag(at: self.convert(point, from: nil))
+                } else {
+                    self.refreshDuringDrag()
+                    if let last = self.lastExternalHover {
+                        self.externalHover(at: last.point, allowsPinned: last.allowsPinned, carrying: last.carrying,
+                                           closingAutoOpened: false)
+                    }
+                }
+            }
+        }
+        springFolder = work
+        springFolderID = id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+    }
+
+    private func cancelFolderSpring() {
+        springFolder?.cancel()
+        springFolder = nil
+        springFolderID = nil
     }
 
     private func folderTarget(of drop: SidebarDrop?) -> UUID? {
@@ -1480,6 +1569,128 @@ final class SidebarListView: NSView {
               let end = tabs.firstIndex(where: { $0 === last }).map({ $0 + 1 }),
               drop.index == end else { return nil }
         return id
+    }
+
+    /// The folder a drop lands in, from a folder row's middle or the parent at its gap, and every folder above it.
+    private func folderChain(for drop: SidebarDrop?) -> Set<UUID> {
+        var chain: Set<UUID> = []
+        if case .onto(.folder(let id))? = drop?.place { addFolderAndAncestors(id, to: &chain) }
+        if let id = drop?.folder { addFolderAndAncestors(id, to: &chain) }
+        return chain
+    }
+
+    /// The groups a drop lands in, from a group row's middle or the group at its gap.
+    private func groupChain(for drop: SidebarDrop?) -> Set<UUID> {
+        var chain: Set<UUID> = []
+        if let group = drop?.group { chain.insert(group) }
+        if case .onto(.tabGroup(let id))? = drop?.place { chain.insert(id) }
+        return chain
+    }
+
+    /// The folders the pointer keeps open: the folder it would land in or on, the folder whose row it is over, and
+    /// every parent. A folder stays open while the pointer is on it or anywhere inside its block.
+    private func foldersKept(at point: NSPoint, drop: SidebarDrop?) -> Set<UUID> {
+        var chain = folderChain(for: drop)
+        if let item = rows.first(where: { $0.value.superview === self && !$0.value.isHidden && $0.value.frame.contains(point) })?.key {
+            if let id = Self.folderRowID(item) { addFolderAndAncestors(id, to: &chain) }
+            if case .bookmark(let id) = item, let folder = Library.shared.folderID(containing: id) {
+                addFolderAndAncestors(folder, to: &chain)
+            }
+        }
+        return chain
+    }
+
+    /// The groups the pointer keeps open: the group it would land in or on, and the group whose row or tab it is over.
+    /// A group has no parents to climb.
+    private func groupsKept(at point: NSPoint, drop: SidebarDrop?) -> Set<UUID> {
+        var chain = groupChain(for: drop)
+        if let item = rows.first(where: { $0.value.superview === self && !$0.value.isHidden && $0.value.frame.contains(point) })?.key {
+            switch item {
+            case .tabGroup(let id): chain.insert(id)
+            case .tab(let id): if let group = manager?.tab(with: id)?.groupID { chain.insert(group) }
+            default: break
+            }
+        }
+        return chain
+    }
+
+    /// The rows of both kinds the pointer keeps open.
+    private func keptRows(at point: NSPoint, drop: SidebarDrop?) -> OpenedRows {
+        OpenedRows(folders: foldersKept(at: point, drop: drop), groups: groupsKept(at: point, drop: drop))
+    }
+
+    private func addFolderAndAncestors(_ id: UUID, to chain: inout Set<UUID>) {
+        var current: UUID? = id
+        while let folderID = current, let folder = Library.shared.folder(folderID) {
+            guard chain.insert(folder.id).inserted else { break }
+            current = folder.parentID
+        }
+    }
+
+    /// Closes the folders and groups this drag opened from shut that no longer hold the pointer. The caller rebuilds
+    /// the list, which ignores a library change while a drag runs.
+    @discardableResult
+    private func closeAutoOpenedFolders(keeping keep: OpenedRows) -> Bool {
+        guard var live = drag else { return closeExternalAutoOpened(keeping: keep) }
+        let closing = OpenedRows(folders: live.autoOpened.folders.subtracting(keep.folders),
+                                 groups: live.autoOpened.groups.subtracting(keep.groups))
+        guard !closing.isEmpty else { return false }
+        live.autoOpened.folders.subtract(closing.folders)
+        live.autoOpened.groups.subtract(closing.groups)
+        drag = live
+        closeFolders(closing.folders)
+        closeGroups(closing.groups)
+        return true
+    }
+
+    /// The same cleanup for a drag from another window, whose ledger this list owns. Kept rows stay in the ledger, so a
+    /// later move away can close them.
+    @discardableResult
+    private func closeExternalAutoOpened(keeping keep: OpenedRows) -> Bool {
+        let closing = OpenedRows(folders: externalAutoOpened.folders.subtracting(keep.folders),
+                                 groups: externalAutoOpened.groups.subtracting(keep.groups))
+        guard !closing.isEmpty else { return false }
+        externalAutoOpened.folders.subtract(closing.folders)
+        externalAutoOpened.groups.subtract(closing.groups)
+        closeFolders(closing.folders)
+        closeGroups(closing.groups)
+        return true
+    }
+
+    /// Ends an outside drag: closes the folders and groups it opened from shut except the landing chain, and forgets
+    /// all of them, so a row left open at the drop is not closed by a later hover.
+    @discardableResult
+    private func finishExternalAutoOpened(keeping keep: OpenedRows) -> Bool {
+        let closing = OpenedRows(folders: externalAutoOpened.folders.subtracting(keep.folders),
+                                 groups: externalAutoOpened.groups.subtracting(keep.groups))
+        externalAutoOpened = OpenedRows()
+        guard !closing.isEmpty else { return false }
+        closeFolders(closing.folders)
+        closeGroups(closing.groups)
+        return true
+    }
+
+    private func closeFolders(_ ids: Set<UUID>) {
+        for id in ids.sorted(by: { Library.shared.depth(ofFolder: $0) > Library.shared.depth(ofFolder: $1) }) {
+            guard Library.shared.folder(id)?.isOpen == true else { continue }
+            delegate?.listSetFolderOpen(id, false)
+        }
+    }
+
+    private func closeGroups(_ ids: Set<UUID>) {
+        for id in ids {
+            guard manager?.group(id)?.isOpen == true else { continue }
+            delegate?.listSetGroupOpen(id, false)
+        }
+    }
+
+    /// Closes the folders and groups a finished drag opened from shut, keeping only the chain it landed in.
+    private func closeAutoOpened(_ opened: OpenedRows, keeping keep: OpenedRows) {
+        let closing = OpenedRows(folders: opened.folders.subtracting(keep.folders),
+                                 groups: opened.groups.subtracting(keep.groups))
+        guard !closing.isEmpty else { return }
+        closeFolders(closing.folders)
+        closeGroups(closing.groups)
     }
 
     /// Reads the drag's target again after the list moved under the pointer, and draws its line there.
@@ -2943,9 +3154,13 @@ final class SidebarListView: NSView {
         lastExternalHover = (screenPoint, allowsPinned, carrying)
         if screenPoint == nil {
             stopExternalEdgeAutoscroll()
+            cancelFolderSpring()
             externalFavoriteDrop = nil
             externalGroupRow = nil
             externalGroupKeepsLine = false
+            if closingAutoOpened, closeExternalAutoOpened(keeping: OpenedRows()) {
+                refreshDuringDrag()
+            }
         }
         var landing: (section: Section, index: Int, pointX: CGFloat)?
         var resolved: SidebarDrop?
@@ -3074,6 +3289,15 @@ final class SidebarListView: NSView {
         externalSnapshot = snapshot
         externalPinnedSnapshot = pinnedSnapshot
         placeLine()
+        if closingAutoOpened, let screenPoint, let window {
+            let point = convert(window.convertPoint(fromScreen: screenPoint), from: nil)
+            if closeExternalAutoOpened(keeping: keptRows(at: point, drop: resolved)) {
+                // The rows the close changed are rebuilt, and the same hover is read again at the pointer.
+                refreshDuringDrag()
+                return externalHover(at: screenPoint, allowsPinned: allowsPinned, carrying: carrying,
+                                     closingAutoOpened: closingAutoOpened)
+            }
+        }
         return resolved
     }
 
@@ -3096,6 +3320,8 @@ final class SidebarListView: NSView {
     /// The drag that was over this list has ended. Keep the folder it landed in open, and close the rest this drag
     /// opened from shut.
     func externalDragFinished(keeping landing: SidebarDrop?) {
+        let keep = OpenedRows(folders: folderChain(for: landing), groups: groupChain(for: landing))
+        if finishExternalAutoOpened(keeping: keep) { refreshDuringDrag() }
         externalHover(at: nil)
     }
 
@@ -3903,6 +4129,7 @@ final class SidebarListView: NSView {
         if hit?.1 !== self || overFavorites { drag.leftList = true }
         var drop: SidebarDrop?
         // The folders the pointer keeps open, and where to read the target again if a folder has to close.
+        var autoClose: (point: NSPoint?, keep: OpenedRows) = (nil, OpenedRows())
         if let (_, list) = hit, list === self, !overFavorites {
             if !wheelRecent { autoscroll(with: event) }
             var point = convert(windowPoint, from: nil)
@@ -3950,40 +4177,9 @@ final class SidebarListView: NSView {
                 drag.groupTarget = groupHit
                 showFolderTarget(folderHit ?? groupHit)
             }
+            if !drag.autoOpened.isEmpty { autoClose = (point, keptRows(at: point, drop: drop)) }
             // Resting on a shut folder opens it, so the pointer can then go in among its children and aim at a gap
-            // there. A move off the row puts the wait away.
-            if let folderHit, Library.shared.folder(folderHit)?.isOpen == false {
-                if springFolderID != folderHit {
-                    springFolder?.cancel()
-                    let work = DispatchWorkItem { [weak self] in
-                        MainActor.assumeIsolated {
-                            guard let self, self.drag?.folderTarget == folderHit else { return }
-                            self.delegate?.listSetFolderOpen(folderHit, true)
-                            // The list leaves a library change alone while a drag runs, so it is rebuilt here: the
-                            // folder's children show, and the target is resolved again at the pointer.
-                            self.refreshDuringDrag()
-                            if let point = self.lastDragPoint, var live = self.drag,
-                               let drop = self.pinnedDrop(at: point, dragging: live) {
-                                live.drop = drop
-                                live.targetSection = drop.section
-                                live.targetIndex = drop.index
-                                live.folderTarget = nil
-                                live.groupTarget = nil
-                                self.drag = live
-                                self.showFolderTarget(nil)
-                                self.placeLine()
-                            }
-                        }
-                    }
-                    springFolder = work
-                    springFolderID = folderHit
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: work)
-                }
-            } else if springFolder != nil {
-                springFolder?.cancel()
-                springFolder = nil
-                springFolderID = nil
-            }
+            // there. The wait starts once the fill shows, in `showFolderTarget`.
             if folderHit == nil, groupHit == nil {
                 // On a row's middle: offer to open the two side by side, the line out of the way. On its edges: the
                 // line shows where it would go.
@@ -4045,7 +4241,7 @@ final class SidebarListView: NSView {
         }
         drag.hoverSpace = hovered
         // On the space dots it's going to a space, not to a place in this list: no line meanwhile.
-        if hovered != nil { section = nil; drop = nil }
+        if hovered != nil { section = nil; drop = nil; autoClose = (nil, OpenedRows()) }
         // Crossing between pinned tabs and tabs is a different kind of place: a tap says so.
         if let section, let old = drag.targetSection, section != old { tapForTarget() }
         // Nothing it would land on has changed: the line, the highlight and the line's place all stay as they are.
@@ -4057,6 +4253,14 @@ final class SidebarListView: NSView {
         if targetChanged {
             SidebarDragTiming.targetChanged()
             placeLine()
+        }
+        let mayClose = targetChanged || autoClose.point == nil
+        if mayClose, closeAutoOpenedFolders(keeping: autoClose.keep) {
+            if let point = autoClose.point {
+                refreshDrag(at: point)
+            } else {
+                refreshDuringDrag()
+            }
         }
     }
 
@@ -4245,6 +4449,7 @@ final class SidebarListView: NSView {
         pendingLandingBookmark = nil
         let external = externalTarget
         let externalFavorite = drag.externalFavorite
+        let autoOpened = drag.autoOpened
         self.drag = nil
         externalTarget = nil
         stopExternalEdgeAutoscroll()
@@ -4270,10 +4475,19 @@ final class SidebarListView: NSView {
         if let mouse {
             landing = drop(drag, at: mouse, into: external)
             external?.externalDragFinished(keeping: drag.externalFavoriteDrop ?? drag.externalDrop)
+            // The place it landed in stays open: a folder's chain, and the group it went into or was dropped on.
+            var keep = OpenedRows()
+            if external == nil {
+                keep.folders = drag.targetSection == .bookmarks ? folderChain(for: drag.drop) : []
+                keep.groups = groupChain(for: drag.drop)
+                if let group = drag.groupTarget { keep.groups.insert(group) }
+            }
+            closeAutoOpened(autoOpened, keeping: keep)
         } else {
             delegate?.listDragEnded()
             if let manager, manager.currentSpaceID != drag.originSpace { delegate?.listSwitchSpaceDuringDrag(drag.originSpace) }
             external?.externalDragFinished(keeping: nil)
+            closeAutoOpened(autoOpened, keeping: OpenedRows())
             landing = drag.view
         }
         externalFavorite?.clearCardDropTargets()

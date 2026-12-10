@@ -747,6 +747,83 @@ struct TabGroupDragWindowTests {
         try await body(controller, manager, group, tabs)
     }
 
+    /// A tab held over a shut group row lights it, flashes it twice and opens it after the 0.8 second wait.
+    @Test func aTabOverAShutGroupFlashesTwiceThenOpensIt() async throws {
+        try await withGroupWindow { controller, manager, group, _ in
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let frame = try #require(rows(list)["group:New Group"])
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("tab:j"))
+            finger.move(to: screenPoint(NSPoint(x: frame.midX, y: frame.midY), in: window))
+            let row = try #require(list.groupRow(group) as? FolderRowView)
+            #expect(!row.isDropTarget)
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(row.isDropTarget)
+            #expect(row.debugDropFlashes == 2)
+            try await Task.sleep(for: .milliseconds(1400))
+            #expect(manager.group(group)?.isOpen == true)
+        }
+    }
+    /// A tab from another window over a shut group row follows the same path: the row lights, flashes twice and opens.
+    @Test func aTabFromAnotherWindowOverAShutGroupFlashesAndOpensIt() async throws {
+        try await withGroupWindow { controller, manager, group, _ in
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let frame = try #require(rows(list)["group:New Group"])
+            let point = screenPoint(NSPoint(x: frame.midX, y: frame.midY), in: window)
+            _ = list.externalHover(at: point, allowsPinned: true, carrying: .tab(UUID()))
+            let row = try #require(list.groupRow(group) as? FolderRowView)
+            #expect(!row.isDropTarget)
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(row.isDropTarget)
+            #expect(row.debugDropFlashes == 2)
+            try await Task.sleep(for: .milliseconds(1400))
+            #expect(manager.group(group)?.isOpen == true)
+        }
+    }
+    /// A group this drag opened closes again when the pointer leaves it without a drop.
+    @Test func aGroupOpenedByTheDragClosesWhenThePointerLeaves() async throws {
+        try await withGroupWindow { controller, manager, group, _ in
+            let list = controller.sidebar.list
+            let window = try #require(controller.window)
+            let groupFrame = try #require(rows(list)["group:New Group"])
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("tab:j"))
+            finger.move(to: screenPoint(NSPoint(x: groupFrame.midX, y: groupFrame.midY), in: window))
+            try await Task.sleep(for: .milliseconds(1600))
+            #expect(manager.group(group)?.isOpen == true)
+            // m is well outside the group, and its left edge cannot set in at the gap under the group's last tab.
+            let mFrame = try #require(rows(list)["tab:m"])
+            finger.move(to: screenPoint(NSPoint(x: mFrame.minX + 2, y: mFrame.midY), in: window))
+            #expect(manager.group(group)?.isOpen == false)
+        }
+    }
+    /// A group open before the drag stays open when the pointer leaves.
+    @Test func aGroupOpenBeforeTheDragStaysOpenWhenThePointerLeaves() async throws {
+        try await withGroupWindow { controller, manager, group, _ in
+            manager.setGroupOpen(group, true)
+            let list = controller.sidebar.list
+            list.reload(animated: false)
+            list.layoutSubtreeIfNeeded()
+            let window = try #require(controller.window)
+            let groupFrame = try #require(rows(list)["group:New Group"])
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { finger.cancel() }
+            #expect(list.debugBeginDrag("tab:k"))
+            finger.move(to: screenPoint(NSPoint(x: groupFrame.midX, y: groupFrame.midY), in: window))
+            try await Task.sleep(for: .milliseconds(1600))
+            let jFrame = try #require(rows(list)["tab:j"])
+            finger.move(to: screenPoint(NSPoint(x: jFrame.midX, y: jFrame.midY), in: window))
+            #expect(manager.group(group)?.isOpen == true)
+        }
+    }
+
     /// Below a folded group row, short of a step: the tab lands after the group at the top level.
     @Test func aTabDroppedBelowAFoldedGroupShortOfTheStepLandsAfterTheGroup() async throws {
         try await withGroupWindow { controller, manager, group, tabs in

@@ -853,6 +853,59 @@ struct CardSetDragTests {
         screenPoint(NSPoint(x: x ?? row.midX, y: y ?? row.midY), in: window)
     }
 
+    @Test func aCardSetOverAClosedTabGroupRowFlashesAndOpensIt() async throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.spaces[0].id
+        let profile = Library.shared.profileID(ofSpace: space)
+        let favorites = [favorite("Closed One", in: profile), favorite("Closed Two", in: profile)]
+        let manager = TabManager(spaceID: space)
+        let first = tab("First", "closed/first", in: space, of: manager)
+        let second = tab("Second", "closed/second", in: space, of: manager)
+        let third = tab("Third", "closed/third", in: space, of: manager)
+        let group = try #require(manager.makeGroup(with: [second, third], name: "Closed Group"))
+        manager.setGroupOpen(group, false)
+        defer { manager.invalidate() }
+        let controller = window(manager)
+        defer { controller.window?.close() }
+        let list = controller.sidebar.list
+        let window = try #require(controller.window)
+        list.reload(animated: false)
+        list.layoutSubtreeIfNeeded()
+        let grid = controller.sidebar.favorites
+        try pick(grid, favorites.map(\.id))
+        let groupRow = try #require(rows(list)["group:Closed Group"])
+        let startPoint = self.point(groupRow, in: window)
+        // The real drag calls the grid's begin, then on every move the grid's handler and the list's own hover.
+        grid.onDragBegin?(favorites[0])
+        _ = grid.onDragMove?(favorites[0], startPoint)
+        list.externalHover(at: startPoint, allowsPinned: true, carrying: .bookmark(favorites[0].id), closingAutoOpened: false)
+        let row = try #require(list.groupRow(group) as? FolderRowView)
+        let lit = await until { row.isDropTarget && row.debugDropFlashes == 2 }
+        #expect(lit, "the closed group row takes the card set and flashes twice while it rests, actual target \(row.isDropTarget), flashes \(row.debugDropFlashes)")
+        #expect(row.isDropTarget, "the closed group row takes the card set")
+        #expect(row.debugDropFlashes == 2, "it flashes twice while the set rests on it")
+        let opened = await until { manager.group(group)?.isOpen == true }
+        #expect(opened, "it opens so the set can go inside, actual open \(String(describing: manager.group(group)?.isOpen))")
+        #expect(manager.group(group)?.isOpen == true, "it opens so the set can go inside")
+        // Still over the row, the set re-resolves inside the now-open group and lands there. The pointer is read again
+        // from the live row, because the window can settle or move while the group opens.
+        let openPoint = point(try #require(rows(list)["group:Closed Group"]), in: window)
+        _ = grid.onDragMove?(favorites[0], openPoint)
+        list.externalHover(at: openPoint, allowsPinned: true, carrying: .bookmark(favorites[0].id), closingAutoOpened: false)
+        let onto = await until { list.externalDropTarget?.group == group }
+        #expect(onto, "the set resolves inside the now-open group, actual \(String(describing: list.externalDropTarget))")
+        #expect(list.externalDropTarget?.group == group, "the set re-resolves inside the now-open group")
+        let dropped = grid.onDrop?(favorites[0], openPoint)
+        grid.onDragEnd?(false)
+        #expect(dropped?.handled == true)
+        #expect(manager.tabs(inGroup: group).map(\.title) == ["Second", "Third", "Closed One", "Closed Two"],
+                "actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
+        #expect(manager.group(group)?.isOpen == true, "the group the drop went into stays open")
+        controller.sidebarUndo.undo()
+        #expect(favorites.allSatisfy { Library.shared.isFavorite($0.id) })
+        _ = first
+    }
 
     @Test func aPickedSplitGoesBesideTheRowItFollows() {
         let fa = UUID(), s1 = UUID(), s2 = UUID(), article = UUID(), a = UUID()

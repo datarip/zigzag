@@ -187,6 +187,209 @@ struct SidebarCardDragTests {
         }
     }
 
+    /// A card over a shut folder lights it, flashes twice and opens it after the 0.8 second wait.
+    @Test func aCardOverAShutFolderFlashesTwiceThenOpensIt() async throws {
+        let saved = Library.shared.snapshot
+        defer { Library.shared.restore(saved) }
+        do {
+            let tree = try makeTree()
+            Library.shared.setFolderOpen(tree.old.id, false)
+            let profile = Library.shared.profileID(ofSpace: tree.space)
+            let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/x1")!, title: "X1", in: profile)
+            let manager = TabManager(spaceID: tree.space)
+            defer { manager.invalidate() }
+            let controller = window(manager)
+            defer { controller.window?.close() }
+            controller.window?.orderFront(nil)
+            let list = controller.sidebar.list
+            list.reload(animated: false)
+            list.layoutSubtreeIfNeeded()
+            let oldFrame = try #require(rows(list)["folder:Old"])
+            let point = screenPoint(NSPoint(x: oldFrame.midX, y: oldFrame.midY), in: try #require(controller.window))
+            _ = list.externalHover(at: point, allowsPinned: true, carrying: .bookmark(favorite.id))
+            let row = try #require(list.folderRow(tree.old.id) as? FolderRowView)
+            #expect(!row.isDropTarget)
+            try await Task.sleep(for: .milliseconds(120))
+            #expect(row.isDropTarget)
+            #expect(row.debugDropFlashes == 2)
+            // The 0.8 second wait: still shut at 0.7, open by 0.9. A shorter spring opens too soon and fails here.
+            try await Task.sleep(for: .milliseconds(580))
+            #expect(Library.shared.folder(tree.old.id)?.isOpen == false, "still shut at 0.7 seconds")
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(Library.shared.folder(tree.old.id)?.isOpen == true)
+        }
+    }
+    /// A folder opened by the drag closes when the pointer leaves it for another folder. The folder that holds the
+    /// new pointer stays open, and so does the folder a drop lands in.
+    @Test func aFolderOpenedByTheDragClosesWhenThePointerLeavesIt() async throws {
+        let saved = Library.shared.snapshot
+        defer { Library.shared.restore(saved) }
+        let tree = try makeTree()
+        Library.shared.setFolderOpen(tree.work.id, false)
+        Library.shared.setFolderOpen(tree.docs.id, false)
+        let profile = Library.shared.profileID(ofSpace: tree.space)
+        let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/x1")!, title: "X1", in: profile)
+        let manager = TabManager(spaceID: tree.space)
+        defer { manager.invalidate() }
+        let controller = window(manager)
+        defer { controller.window?.close() }
+        controller.window?.orderFront(nil)
+        let list = controller.sidebar.list
+        list.reload(animated: false)
+        list.layoutSubtreeIfNeeded()
+        let window = try #require(controller.window)
+        func point(_ name: String, y: CGFloat? = nil) throws -> NSPoint {
+            let frame = try #require(rows(list)[name])
+            return screenPoint(NSPoint(x: frame.midX, y: y ?? frame.midY), in: window)
+        }
+        _ = list.externalHover(at: try point("folder:Work"), allowsPinned: true, carrying: .bookmark(favorite.id))
+        try await Task.sleep(for: .milliseconds(1000))
+        #expect(Library.shared.folder(tree.work.id)?.isOpen == true)
+        _ = list.externalHover(at: try point("folder:Docs"), allowsPinned: true, carrying: .bookmark(favorite.id))
+        try await Task.sleep(for: .milliseconds(1000))
+        #expect(Library.shared.folder(tree.docs.id)?.isOpen == true)
+        // The gap above A is inside Work but outside Docs. Docs closes, Work stays.
+        let a = try #require(rows(list)["pin:A"])
+        _ = list.externalHover(at: screenPoint(NSPoint(x: a.midX, y: a.minY - 1), in: window),
+                               allowsPinned: true, carrying: .bookmark(favorite.id))
+        #expect(Library.shared.folder(tree.docs.id)?.isOpen == false)
+        #expect(Library.shared.folder(tree.work.id)?.isOpen == true)
+        let drop = try #require(list.externalDropTarget)
+        #expect(drop.folder == tree.work.id)
+        list.externalDragFinished(keeping: drop)
+        #expect(Library.shared.folder(tree.work.id)?.isOpen == true)
+    }
+    /// A folder a canceled drag opened closes again. The landing path keeps the folder it lands in.
+    @Test func aCancelledDragClosesTheFolderItOpened() async throws {
+        let saved = Library.shared.snapshot
+        defer { Library.shared.restore(saved) }
+        let tree = try makeTree()
+        Library.shared.setFolderOpen(tree.old.id, false)
+        let profile = Library.shared.profileID(ofSpace: tree.space)
+        let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/x1")!, title: "X1", in: profile)
+        let manager = TabManager(spaceID: tree.space)
+        defer { manager.invalidate() }
+        let controller = window(manager)
+        defer { controller.window?.close() }
+        controller.window?.orderFront(nil)
+        let list = controller.sidebar.list
+        list.reload(animated: false)
+        list.layoutSubtreeIfNeeded()
+        let window = try #require(controller.window)
+        let old = try #require(rows(list)["folder:Old"])
+        _ = list.externalHover(at: screenPoint(NSPoint(x: old.midX, y: old.midY), in: window),
+                               allowsPinned: true, carrying: .bookmark(favorite.id))
+        try await Task.sleep(for: .milliseconds(1000))
+        #expect(Library.shared.folder(tree.old.id)?.isOpen == true)
+        list.externalDragFinished(keeping: nil)
+        #expect(Library.shared.folder(tree.old.id)?.isOpen == false)
+    }
+
+    /// A folder open before the drag is never in the ledger, so moving away leaves it open.
+    @Test func aFolderAlreadyOpenStaysOpenWhenTheDragMovesOn() async throws {
+        let saved = Library.shared.snapshot
+        defer { Library.shared.restore(saved) }
+        let tree = try makeTree()
+        Library.shared.setFolderOpen(tree.work.id, true)
+        Library.shared.setFolderOpen(tree.docs.id, false)
+        let profile = Library.shared.profileID(ofSpace: tree.space)
+        let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/x1")!, title: "X1", in: profile)
+        let manager = TabManager(spaceID: tree.space)
+        defer { manager.invalidate() }
+        let controller = window(manager)
+        defer { controller.window?.close() }
+        controller.window?.orderFront(nil)
+        let list = controller.sidebar.list
+        list.reload(animated: false)
+        list.layoutSubtreeIfNeeded()
+        let window = try #require(controller.window)
+        func point(_ name: String) throws -> NSPoint {
+            let frame = try #require(rows(list)[name])
+            return screenPoint(NSPoint(x: frame.midX, y: frame.midY), in: window)
+        }
+
+        _ = list.externalHover(at: try point("folder:Work"), allowsPinned: true, carrying: .bookmark(favorite.id))
+        try await Task.sleep(for: .milliseconds(150))
+        _ = list.externalHover(at: try point("folder:Docs"), allowsPinned: true, carrying: .bookmark(favorite.id))
+        try await Task.sleep(for: .milliseconds(1000))
+        #expect(Library.shared.folder(tree.docs.id)?.isOpen == true)
+        #expect(Library.shared.folder(tree.work.id)?.isOpen == true)
+        list.externalDragFinished(keeping: nil)
+        #expect(Library.shared.folder(tree.docs.id)?.isOpen == false)
+        #expect(Library.shared.folder(tree.work.id)?.isOpen == true)
+    }
+
+    /// A fast sweep across shut folders lights none of the rows it crosses. The landing is the last folder at once;
+    /// the fill waits for the rest, then the one folder left behind flashes twice and opens. A row left behind goes
+    /// dark at once, with no fade or flash still running.
+    @Test func aFastSweepLightsOnlyTheFolderItStopsOn() async throws {
+        let saved = Library.shared.snapshot
+        defer { Library.shared.restore(saved) }
+        let tree = try makeTree()
+        let names = ["Library", "Java", "Web", "Linux", "Saved 2", "Saved 3", "Saved 4"]
+        var folders: [(id: UUID, name: String)] = []
+        for name in names {
+            let page = try #require(Library.shared.addBookmark(
+                url: URL(string: "https://example.com/\(UUID().uuidString)")!, title: name + " page", to: tree.space))
+            let folder = try #require(Library.shared.addFolder(named: name, with: [page.id], in: tree.space))
+            Library.shared.setFolderOpen(folder.id, false)
+            folders.append((folder.id, name))
+        }
+        let profile = Library.shared.profileID(ofSpace: tree.space)
+        let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/x1")!, title: "X1", in: profile)
+        let manager = TabManager(spaceID: tree.space)
+        defer { manager.invalidate() }
+        let controller = window(manager)
+        defer { controller.window?.close() }
+        controller.window?.orderFront(nil)
+        let list = controller.sidebar.list
+        list.reload(animated: false)
+        list.layoutSubtreeIfNeeded()
+        let frames = rows(list)
+        let ordered = folders.compactMap { folder -> (id: UUID, name: String, frame: NSRect)? in
+            frames["folder:" + folder.name].map { (folder.id, folder.name, $0) }
+        }.sorted { $0.frame.minY < $1.frame.minY }
+        #expect(ordered.count == names.count)
+        let window = try #require(controller.window)
+
+        // The whole sweep lands in one turn of the run loop, as a quick hand moves it: no row waits long enough to
+        // light while the pointer crosses it.
+        for folder in ordered {
+            let row = try #require(list.folderRow(folder.id))
+            _ = list.externalHover(at: point(of: row, in: window), allowsPinned: true, carrying: .bookmark(favorite.id))
+        }
+        let last = try #require(ordered.last)
+        #expect(list.externalDropTarget?.folder == last.id)
+        for folder in ordered {
+            #expect((list.folderRow(folder.id) as? FolderRowView)?.isDropTarget == false, "\(folder.name)")
+        }
+
+        try await Task.sleep(for: .milliseconds(120))
+        for folder in ordered {
+            let row = try #require(list.folderRow(folder.id) as? FolderRowView)
+            #expect(row.isDropTarget == (folder.id == last.id), "\(folder.name)")
+            if folder.id != last.id { #expect(row.debugDropFlashes == 0, "\(folder.name) flashed") }
+        }
+        let lastRow = try #require(list.folderRow(last.id) as? FolderRowView)
+        #expect(lastRow.debugDropFlashes == 2)
+        #expect(!lastRow.debugDropAnimations.isEmpty)
+
+        // Leaving it for another folder clears it at once: no fill, no flash, still running.
+        let first = try #require(ordered.first)
+        let firstView = try #require(list.folderRow(first.id))
+        _ = list.externalHover(at: point(of: firstView, in: window), allowsPinned: true, carrying: .bookmark(favorite.id))
+        #expect(!lastRow.isDropTarget)
+        #expect(lastRow.debugDropAnimations.isEmpty)
+
+        try await Task.sleep(for: .milliseconds(120))
+        let firstRow = try #require(list.folderRow(first.id) as? FolderRowView)
+        #expect(firstRow.isDropTarget)
+        #expect(firstRow.debugDropFlashes == 2)
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(Library.shared.folder(first.id)?.isOpen == true)
+    }
+
+
     /// Numbers show on favorites only: not on pinned cards, pinned rows or tabs.
     @Test func numbersShowOnFavoritesOnly() throws {
         try withLibrary {
@@ -2405,7 +2608,80 @@ extension SidebarCardDragTests {
                     "it stays outside the group, actual \(manager.tabs(inGroup: group).map(\.displayTitle))")
         }
     }
+    /// A pinned page rested on the gap under a shut group lights the row and springs the group open, with the line
+    /// still showing inside it.
+    @Test func aPinnedPageRestedUnderAShutGroupOpensIt() async throws {
+        let saved = Library.shared.snapshot
+        defer { Library.shared.restore(saved) }
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let tabs = ["One", "Two", "Three"].map {
+            Tab(url: URL(string: "https://example.com/\($0.lowercased())")!, title: $0, spaceID: space)
+        }
+        manager.adopt(tabs, in: space)
+        let group = try #require(manager.makeGroup(with: [tabs[0], tabs[1]], name: "Closed"))
+        manager.setGroupOpen(group, false)
+        _ = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/pin")!, title: "P1", to: space))
+        let controller = crossWindow(manager, at: 0)
+        defer { controller.window?.close() }
+        controller.window?.orderFront(nil)
+        let list = controller.sidebar.list
+        list.reload(animated: false)
+        list.layoutSubtreeIfNeeded()
+        let window = try #require(controller.window)
+        let groupRow = try #require(rows(list)["group:Closed"])
+        let right = screenPoint(NSPoint(x: groupRow.width - 40, y: groupRow.maxY + 2), in: window)
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        defer { finger.cancel() }
+        #expect(list.debugBeginDrag("pin:P1"), "the pinned page starts its drag")
+        finger.move(to: right)
+        #expect(list.debugInsertionLine != nil, "the line shows")
 
+        var opened = false
+        for _ in 0..<30 {
+            if manager.group(group)?.isOpen == true { opened = true; break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(opened, "the group springs open")
+        #expect(list.debugInsertionLine != nil, "the line stays inside")
+    }
+
+    /// The same spring from another window's card: the gap under a shut group lights it, opens it, and keeps the line.
+    @Test func aCardFromAnotherWindowRestedUnderAShutGroupOpensIt() async throws {
+        let saved = Library.shared.snapshot
+        defer { Library.shared.restore(saved) }
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let tabs = ["One", "Two", "Three"].map {
+            Tab(url: URL(string: "https://example.com/\($0.lowercased())")!, title: $0, spaceID: space)
+        }
+        manager.adopt(tabs, in: space)
+        let group = try #require(manager.makeGroup(with: [tabs[0], tabs[1]], name: "Closed"))
+        manager.setGroupOpen(group, false)
+        _ = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/pin")!, title: "P1", to: space))
+        let controller = crossWindow(manager, at: 0)
+        defer { controller.window?.close() }
+        controller.window?.orderFront(nil)
+        let list = controller.sidebar.list
+        list.reload(animated: false)
+        list.layoutSubtreeIfNeeded()
+        let window = try #require(controller.window)
+        let groupRow = try #require(rows(list)["group:Closed"])
+        let right = screenPoint(NSPoint(x: groupRow.width - 40, y: groupRow.maxY + 2), in: window)
+        let pin = try #require(Library.shared.bookmarks(in: space).first { $0.title == "P1" })
+        _ = list.externalHover(at: right, allowsPinned: true, carrying: .bookmark(pin.id))
+        #expect(list.debugInsertionLine != nil, "the line shows")
+
+        var opened = false
+        for _ in 0..<30 {
+            if manager.group(group)?.isOpen == true { opened = true; break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(opened, "the group springs open")
+    }
     /// Above the first tab, Personal and Other give the same result for a group of the same shape.
     @Test func aLivePageDroppedAboveAGroupLandsTheSameInPersonalAndOther() throws {
         try withLibrary {
