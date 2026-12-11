@@ -307,6 +307,16 @@ struct ProxyFailureTests {
         return (page, load)
     }
 
+    /// Waits for `condition`, looking every 20 ms, for `seconds` of looking. The title can arrive after the
+    /// navigation says it finished, more so under a full suite's load.
+    private func until(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+        for _ in 0..<Int(seconds / 0.02) {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
     /// An extension's proxy that's down, cuts the connection or can't open the way: never "offline" or "a typo",
     /// and the page names the extension and its proxy.
     @Test func aFailingExtensionProxyIsNamed() async throws {
@@ -419,7 +429,7 @@ struct ProxyFailureTests {
         let settings: [String: Any] = ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": http.port, "HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1",
                                        "HTTPSPort": http.port, "ExceptionsList": ["*.bypass.invalid"]]
         let (page, _) = try await load(url, in: try store(settings))
-        #expect(page.title == "through")
+        #expect(await until { page.title == "through" })
         #expect(ProxyCheck.localProxy(in: settings, for: url) == "127.0.0.1:\(http.port)")
         // Around the proxy: it never hears of the address, and the error page doesn't blame it.
         let around = URL(string: "http://www.bypass.invalid/")!
@@ -431,7 +441,7 @@ struct ProxyFailureTests {
         let pac = "function FindProxyForURL(url, host) { return dnsDomainIs(host, '.bypass.invalid') ? 'DIRECT' : 'PROXY 127.0.0.1:\(http.port)'; }"
         let auto: [String: Any] = ["ProxyAutoConfigEnable": 1, "ProxyAutoConfigJavaScript": pac]
         let (paced, _) = try await load(URL(string: "http://paced.zigzag-test.invalid/")!, in: try store(auto))
-        #expect(paced.title == "through")
+        #expect(await until { paced.title == "through" })
         let counted = http.requests.count
         _ = try await load(around, in: try store(auto))
         #expect(http.requests.count == counted)
