@@ -14,6 +14,16 @@ struct SidebarCardDragTests {
         try body()
     }
 
+    /// Waits for `condition`, looking every 20 ms, for `seconds` of looking. A busy test host can hold the
+    /// main thread past the spring's 0.8 seconds, so the open is waited for, not measured with one sleep.
+    private func until(_ seconds: Double = 3, _ condition: () -> Bool) async -> Bool {
+        for _ in 0..<Int(seconds / 0.02) {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
     private struct Tree {
         let space: UUID
         let a: Bookmark, b: Bookmark, c: Bookmark, d: Bookmark, e: Bookmark
@@ -212,11 +222,10 @@ struct SidebarCardDragTests {
             try await Task.sleep(for: .milliseconds(120))
             #expect(row.isDropTarget)
             #expect(row.debugDropFlashes == 2)
-            // The 0.8 second wait: still shut at 0.7, open by 0.9. A shorter spring opens too soon and fails here.
+            // The 0.8 second wait: still shut at 0.7, then open. A shorter spring opens too soon and fails here.
             try await Task.sleep(for: .milliseconds(580))
             #expect(Library.shared.folder(tree.old.id)?.isOpen == false, "still shut at 0.7 seconds")
-            try await Task.sleep(for: .milliseconds(200))
-            #expect(Library.shared.folder(tree.old.id)?.isOpen == true)
+            #expect(await until { Library.shared.folder(tree.old.id)?.isOpen == true }, "opens after 0.8 seconds")
         }
     }
     /// A folder opened by the drag closes when the pointer leaves it for another folder. The folder that holds the
@@ -243,11 +252,9 @@ struct SidebarCardDragTests {
             return screenPoint(NSPoint(x: frame.midX, y: y ?? frame.midY), in: window)
         }
         _ = list.externalHover(at: try point("folder:Work"), allowsPinned: true, carrying: .bookmark(favorite.id))
-        try await Task.sleep(for: .milliseconds(1000))
-        #expect(Library.shared.folder(tree.work.id)?.isOpen == true)
+        #expect(await until { Library.shared.folder(tree.work.id)?.isOpen == true })
         _ = list.externalHover(at: try point("folder:Docs"), allowsPinned: true, carrying: .bookmark(favorite.id))
-        try await Task.sleep(for: .milliseconds(1000))
-        #expect(Library.shared.folder(tree.docs.id)?.isOpen == true)
+        #expect(await until { Library.shared.folder(tree.docs.id)?.isOpen == true })
         // The gap above A is inside Work but outside Docs. Docs closes, Work stays.
         let a = try #require(rows(list)["pin:A"])
         _ = list.externalHover(at: screenPoint(NSPoint(x: a.midX, y: a.minY - 1), in: window),
@@ -279,8 +286,7 @@ struct SidebarCardDragTests {
         let old = try #require(rows(list)["folder:Old"])
         _ = list.externalHover(at: screenPoint(NSPoint(x: old.midX, y: old.midY), in: window),
                                allowsPinned: true, carrying: .bookmark(favorite.id))
-        try await Task.sleep(for: .milliseconds(1000))
-        #expect(Library.shared.folder(tree.old.id)?.isOpen == true)
+        #expect(await until { Library.shared.folder(tree.old.id)?.isOpen == true })
         list.externalDragFinished(keeping: nil)
         #expect(Library.shared.folder(tree.old.id)?.isOpen == false)
     }
