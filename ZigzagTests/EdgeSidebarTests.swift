@@ -4,6 +4,7 @@ import Testing
 
 /// The sidebar at the screen's edge (#363): where the edge opens, what it leaves to macOS, and the panel's shape.
 @MainActor
+@Suite(.serialized)
 struct EdgeSidebarTests {
     let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
     /// Below a 25pt menu bar, no Dock at the bottom.
@@ -167,6 +168,37 @@ struct EdgeSidebarTests {
 
     // MARK: The preview
 
+    /// The display a test window and the panel are placed on.
+    ///
+    /// The panel is a real window, so it must use the same display as the test window. A
+    /// hardcoded primary-display frame, or `NSScreen.main`, can be the user's display while
+    /// the adopted test host is on an external monitor or a SpaceO virtual display. The
+    /// panel is then ordered onto the host's display, the rows and the panel frame no longer
+    /// share one coordinate space, and the preview can be nil. The test runner names the
+    /// adopted display in `ZIGZAG_TEST_DISPLAY_ID`; use that screen when it is set, and the
+    /// app's own window's screen otherwise. The app already passes the real screen's visible
+    /// frame at runtime; the tests must do the same.
+    private var shownScreen: NSRect {
+        if let id = ProcessInfo.processInfo.environment["ZIGZAG_TEST_DISPLAY_ID"].flatMap(Int.init),
+           let screen = NSScreen.screens.first(where: {
+               ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue == id
+           }) {
+            return screen.visibleFrame
+        }
+        let screen = NSApp.mainWindow?.screen
+            ?? NSApp.windows.first(where: { $0.isVisible && $0.screen != nil })?.screen
+            ?? NSScreen.main
+        return screen?.visibleFrame ?? visible
+    }
+
+    /// A window on `shownScreen`, `size` big, for a panel test.
+    private func testWindow(for manager: TabManager, on shown: NSRect,
+                            size: NSSize = NSSize(width: 1000, height: 700)) -> BrowserWindowController {
+        let frame = NSRect(x: shown.midX - size.width / 2, y: shown.midY - size.height / 2,
+                           width: size.width, height: size.height)
+        return BrowserWindowController(tabManager: manager, frame: frame)
+    }
+
     /// A window with these tabs, the first selected, and the panel out for it.
     private func panelWithTabs(_ paths: [String]) -> (BrowserWindowController, TabManager, [Tab], () -> Void) {
         let space = Library.shared.spaces[0].id
@@ -174,12 +206,14 @@ struct EdgeSidebarTests {
         let manager = TabManager(spaceID: space)
         let tabs = paths.map { manager.newTab(url: URL(string: $0), spaceID: space) }
         manager.select(tabs[0])
-        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 100, y: 100, width: 1000, height: 700))
+        let shown = shownScreen
+        let controller = testWindow(for: manager, on: shown)
         controller.window?.layoutIfNeeded()
         // The pointer isn't on the panel in a test: keep it out, and keep the real mouse's moves out of it.
         EdgeSidebar.debugHoldsOpen = true
         EdgeSidebar.debugPointer = offScreen
-        EdgeSidebar.shared.show(on: visible, for: controller)
+        // The panel follows the window's display, never the primary display by assumption.
+        EdgeSidebar.shared.show(on: shown, for: controller)
         return (controller, manager, tabs, {
             EdgeSidebar.debugHoldsOpen = false
             EdgeSidebar.debugPointer = nil
@@ -208,8 +242,9 @@ struct EdgeSidebarTests {
 
         EdgeSidebar.shared.previewNow(tabs[1], in: controller)
         let mini = try #require(EdgeSidebar.shared.pagePreview)
-        let wide = EdgeSidebarLayout.width(sidebar: controller.edgeSidebarWidth, page: true, inset: host.inset, in: visible)
-        #expect(panel.frame == EdgeSidebarLayout.frame(in: visible, width: wide, onRight: controller.edgeSidebarOnRight))
+        let shown = panel.screen?.visibleFrame ?? shownScreen
+        let wide = EdgeSidebarLayout.width(sidebar: controller.edgeSidebarWidth, page: true, inset: host.inset, in: shown)
+        #expect(panel.frame == EdgeSidebarLayout.frame(in: shown, width: wide, onRight: controller.edgeSidebarOnRight))
         #expect(panel.convertToScreen(host.convert(host.cardFrame, to: nil)) == cardOnScreen)
         let pill = panel.convertToScreen(host.convert(host.pageFrame, to: nil))
         #expect(!host.pageFrame.intersects(host.cardFrame))
@@ -328,14 +363,15 @@ struct EdgeSidebarTests {
         }
         manager.makeGroup(pages, shape: TileShape(regions: [.topLeft, .topRight, .bottomLeft, .bottomRight],
                                                   column: 0.5, row: 0.5))
-        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 100, y: 100, width: 1000, height: 700))
+        let shown = shownScreen
+        let controller = testWindow(for: manager, on: shown)
         defer { controller.window?.close() }
         controller.window?.layoutIfNeeded()
 
         EdgeSidebar.debugHoldsOpen = true
         EdgeSidebar.debugPointer = offScreen
         defer { EdgeSidebar.debugHoldsOpen = false; EdgeSidebar.debugPointer = nil }
-        EdgeSidebar.shared.show(on: visible, for: controller)
+        EdgeSidebar.shared.show(on: shown, for: controller)
         defer { EdgeSidebar.shared.hide(animated: false) }
         let (panel, host) = try panelParts()
         var seen: [NSSize] = []
