@@ -2539,6 +2539,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// which would stop a swipe's landing; told ahead, its process gets ready while the fingers move, and the move
     /// itself waits on nothing. Not moved in soon, it's told it isn't coming, so it doesn't stay awake out of sight.
     static func prepareMove(of page: WKWebView, to window: NSWindow?) {
+        if let page = page as? BrowserWebView {
+            page.prepareForMove(to: window)
+            return
+        }
         let prepare = NSSelectorFromString("_prepareForMoveToWindow:completionHandler:")
         guard page.responds(to: prepare) else { return }
         typealias Prepare = @convention(c) (AnyObject, Selector, NSWindow?, @escaping @convention(block) () -> Void) -> Void
@@ -3454,7 +3458,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                 card.header.swap.onClick = { [weak self] _ in self?.tabManager.swapSplit(for: first) }
                 // A page another sharing window shows stays there; the card says so (#162).
                 if tabManager.mayShow(page) {
-                    card.show(pageView(of: page))
+                    card.show(pageView(of: page), placeholderImage: page.snapshot)
                 } else {
                     card.showElsewhere(page) { [weak self] in self?.showHere(page) }
                 }

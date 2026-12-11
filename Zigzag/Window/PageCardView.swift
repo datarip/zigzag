@@ -1225,6 +1225,8 @@ final class PageCardView: NSView {
         let owner = (newWebView as? BrowserWebView)?.owner
         // A tab's page comes in the tab's own holder, with whatever is docked beside it.
         let newHolder = owner?.pageHolder
+        placeholder.image = placeholderImage
+        placeholder.isHidden = placeholderImage == nil
         if let newHolder {
             // A page the edge preview has borrowed stays in the preview, at its size, until it is given back.
             let lent = (newHolder.window?.windowController as? MiniWindowController)?.isBorrowingPage == true
@@ -1240,9 +1242,20 @@ final class PageCardView: NSView {
             }
             if newHolder.superview !== clip, !lent {
                 // Its last picture, else its color, stands in until WebKit has drawn it, so the switch doesn't wait on the page.
-                let covered = newHolder.cover(for: owner, in: window) != nil
-                clip.addSubview(newHolder, positioned: .below, relativeTo: placeholder)
-                if covered { newHolder.uncoverWhenDrawn() }
+                // A page WebKit is still getting ready stays out of the window; the card's picture shows until then.
+                let attach = { [weak self, weak newHolder, weak owner] in
+                    guard let self, let newHolder, newHolder.superview !== self.clip else { return }
+                    let covered = newHolder.cover(for: owner, in: self.window) != nil
+                    self.clip.addSubview(newHolder, positioned: .below, relativeTo: self.placeholder)
+                    if covered { newHolder.uncoverWhenDrawn() }
+                    self.placeholder.isHidden = true
+                }
+                if let page = newWebView as? BrowserWebView, page.window == nil, page.isPreparingToMove,
+                   placeholderImage != nil {
+                    page.whenReadyToMove(attach)
+                } else {
+                    attach()
+                }
             }
         }
         webView = newWebView
@@ -1277,8 +1290,6 @@ final class PageCardView: NSView {
             }
         }
         refreshDocument()
-        placeholder.image = placeholderImage
-        placeholder.isHidden = placeholderImage == nil
         // The page that left has its own ground back, whoever shows it next; the one that came has this card's.
         Self.paintGround(of: old, nil)
         refreshGround()

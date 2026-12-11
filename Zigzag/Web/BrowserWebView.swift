@@ -69,6 +69,48 @@ final class BrowserWebView: WKWebView {
     /// When it last came into a window: a picture taken before then may not show it as it is now.
     private(set) var cameIntoWindow: Date?
 
+    private enum MovePreparation { case none, preparing, ready }
+    /// Whether a move into a window was prepared, is being prepared, or is ready.
+    private var movePreparation: MovePreparation = .none
+    /// Cards waiting to put this page in, run as soon as it is ready.
+    private var moveReadyWaiters: [() -> Void] = []
+
+    /// Tells WebKit the page is coming into `window` and remembers when it is ready. A page put in before
+    /// then holds the main thread until it draws, up to a quarter second; a card can show its picture and
+    /// put the page in when `whenReadyToMove` runs.
+    func prepareForMove(to window: NSWindow?) {
+        guard window != nil else { markMoveReady(); return }
+        movePreparation = .preparing
+        let prepare = NSSelectorFromString("_prepareForMoveToWindow:completionHandler:")
+        guard responds(to: prepare) else { markMoveReady(); return }
+        typealias Prepare = @convention(c) (AnyObject, Selector, NSWindow?, @escaping @convention(block) () -> Void) -> Void
+        unsafeBitCast(method(for: prepare), to: Prepare.self)(self, prepare, window, { [weak self] in
+            MainActor.assumeIsolated { self?.markMoveReady() }
+        })
+        // Not moved in soon, it is told it isn't coming, so it doesn't stay awake out of sight.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.window == nil else { return }
+                self.prepareForMove(to: nil)
+            }
+        }
+    }
+
+    private func markMoveReady() {
+        movePreparation = .ready
+        let waiters = moveReadyWaiters
+        moveReadyWaiters = []
+        waiters.forEach { $0() }
+    }
+
+    /// Whether a move into a window is being prepared, so a card should wait for WebKit before putting it in.
+    var isPreparingToMove: Bool { movePreparation == .preparing }
+
+    /// Runs `body` now if no move is being prepared, or when WebKit says it is ready.
+    func whenReadyToMove(_ body: @escaping () -> Void) {
+        if movePreparation == .preparing { moveReadyWaiters.append(body) } else { body() }
+    }
+
     override func viewDidMoveToWindow() {
         let start = ContinuousClock.now
         if window != nil { cameIntoWindow = Date() }

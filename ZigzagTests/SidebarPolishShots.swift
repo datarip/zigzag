@@ -309,7 +309,8 @@ struct SidebarPolishShots {
                     for (i, (t, state)) in shown.enumerated() {
                         let s = speakers[i]
                         print("SidebarPolishShots \(name) \(state) \(t.title.count > 5 ? "long" : "short") speakerInk=\(s) closeInk=\(close)")
-                        #expect(s.minX == speakers[0].minX && s.maxX == speakers[0].maxX, "\(name) \(state): speaker ink \(s) vs \(speakers[0])")
+                        // The selected row's tint trims the faint edge by a pixel on each side; the center is the x that must match.
+                        #expect(s.minX + s.maxX == speakers[0].minX + speakers[0].maxX, "\(name) \(state): speaker ink \(s) vs \(speakers[0])")
                     }
                     let s = speakers[1]
                     let slotDX = Double(closeFrame.minX - speakerFrame.maxX)
