@@ -752,7 +752,7 @@ final class Library {
     static let shared = Library()
 
     /// Library.json as it's written; tests read older Zigzags' files with it.
-    struct Stored: Codable {
+    nonisolated struct Stored: Codable, @unchecked Sendable {
         var spaces: [SpaceInfo]
         var favorites: [Bookmark]?
         var siteRoutes: SiteRoutes.StoredRules?
@@ -840,28 +840,34 @@ final class Library {
     private let saveDebouncer = Debouncer(delay: 0.5, maxWait: 5)
 
     func save() {
-        saveDebouncer.call { [self] in write(waiting: false) }
+        saveDebouncer.call { [self] in write() }
     }
 
-    func saveNow() { write(waiting: true) }
+    /// Saves now without waiting for the disk: the snapshot is taken here, the encoding and write on the writer's queue.
+    func saveNow() { write() }
 
-    private func write(waiting: Bool) {
+    /// Saves and waits for every queued write: before quitting, and where the file must be on disk first.
+    func flush() {
+        write()
+        writer.sync {}
+    }
+
+    private func write() {
         saveDebouncer.cancel()
         #if DEBUG
         debugWrites += 1
         #endif
-        if let data = JSONStore.encode(Stored(spaces: SiteRoutes.withLegacySites(spaces, from: siteRoutes), favorites: favorites, siteRoutes: storedRoutes,
-                                              favoriteSplits: favoriteSplits.isEmpty ? nil : favoriteSplits,
-                                              searchEngine: searchEngine, importedFromArc: importedFromArc)) {
-            let url = Paths.library
-            // Written on a queue of its own, in order; saveNow waits for it.
-            if waiting { writer.sync { _ = JSONStore.write(data, to: url) } } else { writer.async { JSONStore.write(data, to: url) } }
-        }
+        let stored = Stored(spaces: SiteRoutes.withLegacySites(spaces, from: siteRoutes), favorites: favorites, siteRoutes: storedRoutes,
+                            favoriteSplits: favoriteSplits.isEmpty ? nil : favoriteSplits,
+                            searchEngine: searchEngine, importedFromArc: importedFromArc)
+        let url = Paths.library
+        // Encoded on the writer's queue too: a large library takes tens of milliseconds the main thread keeps.
+        writer.async { _ = JSONStore.save(stored, to: url) }
         // Only what reached the disk counts as saved: a write that failed is tried again with the next save.
         if directory != savedDirectory, JSONStore.save(directory, to: Paths.profiles) { savedDirectory = directory }
     }
 
-    private let writer = DispatchQueue(label: "app.zigzag.library", qos: .userInitiated)
+    private let writer = DispatchQueue(label: "app.zigzag.library", qos: .utility)
 
     /// Waits for the library writes still queued.
     func finishWriting() { writer.sync {} }
@@ -2730,7 +2736,7 @@ final class Library {
         let before = directory
         directory.markForErasing(id)
         guard directory != before else { return false }
-        saveNow()
+        flush()
         guard savedDirectory == directory else { directory = before; return false }
         return true
     }
@@ -2766,7 +2772,7 @@ final class Library {
             siteRoutes.removeAll { own.contains($0.spaceID) }
         }
         directory.remove(id)
-        saveNow()
+        flush()
         guard savedDirectory == directory else {
             (directory, favorites, favoriteSplits, spaces, siteRoutes) = before
             return false
@@ -2779,7 +2785,7 @@ final class Library {
     /// A removed profile's data is erased.
     func finishedRemovingProfile(_ id: UUID) {
         directory.finishedDeleting(id)
-        saveNow()
+        flush()
     }
 
     /// At launch: spaces and favorites that are gone are forgotten. Not when the library couldn't be read and was
