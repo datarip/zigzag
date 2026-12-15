@@ -78,7 +78,7 @@ struct CommandBarPinnedReferenceTests {
                 favorites: Library.shared.favorites(in: profile.id),
                 pinned: Library.shared.spaces(in: profile.id).flatMap(\.bookmarks))
             let results = CommandRanker.results(for: query, manager: nil, profile: profile, suggestions: [], history: [],
-                                                editingCurrent: false, historyOnly: false)
+                                                editingCurrent: false, historyOnly: false, sources: .all)
             let actual = results.compactMap { result -> CommandBarPinnedReference.Row? in
                 guard case .bookmark(let id) = result.kind, let bookmark = Library.shared.bookmark(id) else { return nil }
                 return .init(id: id, title: bookmark.title, url: bookmark.url, isFavorite: result.isFavorite)
@@ -153,13 +153,13 @@ struct CommandBarPinnedBench {
             let results = measure {
                 store.clearMemo()
                 return CommandRanker.results(for: query, manager: nil, profile: profile, suggestions: [], history: [],
-                                             editingCurrent: false, historyOnly: false).count
+                                             editingCurrent: false, historyOnly: false, sources: .all).count
             }
             resultsAll += results
             report(dataset: name, pages: count, operation: "results", query: query, samples: results)
 
             let inline = measure {
-                CommandRanker.inlineCompletion(for: query, manager: nil, profile: profile, history: Self.historySites) == nil ? 0 : 1
+                CommandRanker.inlineCompletion(for: query, manager: nil, profile: profile, history: Self.historySites, sources: .all) == nil ? 0 : 1
             }
             inlineAll += inline
             report(dataset: name, pages: count, operation: "inlineCompletion", query: query, samples: inline)
@@ -167,10 +167,10 @@ struct CommandBarPinnedBench {
             let keystroke = measure {
                 store.clearMemo()
                 var sink = 0
-                sink &+= CommandRanker.inlineCompletion(for: query, manager: nil, profile: profile, history: Self.historySites) == nil ? 0 : 1
+                sink &+= CommandRanker.inlineCompletion(for: query, manager: nil, profile: profile, history: Self.historySites, sources: .all) == nil ? 0 : 1
                 for _ in 0..<4 {
                     sink &+= CommandRanker.results(for: query, manager: nil, profile: profile, suggestions: [], history: [],
-                                                   editingCurrent: false, historyOnly: false).count
+                                                   editingCurrent: false, historyOnly: false, sources: .all).count
                 }
                 return sink
             }
@@ -180,6 +180,44 @@ struct CommandBarPinnedBench {
         report(dataset: name, pages: count, operation: "results", query: "*", samples: resultsAll)
         report(dataset: name, pages: count, operation: "inlineCompletion", query: "*", samples: inlineAll)
         report(dataset: name, pages: count, operation: "keystroke4", query: "*", samples: keystrokeAll)
+
+        let configurations: [(String, CommandBarSources)] = CommandBarSource.allCases.map { source in
+            var off = CommandBarSources.all
+            off[source] = false
+            return ("\(source.rawValue)Off", off)
+        } + [("allOff", {
+            var off = CommandBarSources.all
+            for source in CommandBarSource.allCases { off[source] = false }
+            return off
+        }())]
+        for (label, sources) in configurations {
+            var resultsSamples: [Double] = []
+            var inlineSamples: [Double] = []
+            var keystrokeSamples: [Double] = []
+            for query in Self.queries {
+                resultsSamples += measure {
+                    store.clearMemo()
+                    return CommandRanker.results(for: query, manager: nil, profile: profile, suggestions: [], history: [],
+                                                 editingCurrent: false, historyOnly: false, sources: sources).count
+                }
+                inlineSamples += measure {
+                    CommandRanker.inlineCompletion(for: query, manager: nil, profile: profile, history: Self.historySites, sources: sources) == nil ? 0 : 1
+                }
+                keystrokeSamples += measure {
+                    store.clearMemo()
+                    var sink = 0
+                    sink &+= CommandRanker.inlineCompletion(for: query, manager: nil, profile: profile, history: Self.historySites, sources: sources) == nil ? 0 : 1
+                    for _ in 0..<4 {
+                        sink &+= CommandRanker.results(for: query, manager: nil, profile: profile, suggestions: [], history: [],
+                                                       editingCurrent: false, historyOnly: false, sources: sources).count
+                    }
+                    return sink
+                }
+            }
+            reportSources(dataset: name, pages: count, source: label, operation: "results", samples: resultsSamples)
+            reportSources(dataset: name, pages: count, source: label, operation: "inlineCompletion", samples: inlineSamples)
+            reportSources(dataset: name, pages: count, source: label, operation: "keystroke4", samples: keystrokeSamples)
+        }
     }
 
     private static func measure(warmup: Int = warmup, runs: Int = runs, _ body: () -> Int) -> [Double] {
@@ -211,6 +249,12 @@ struct CommandBarPinnedBench {
         let s = stats(samples)
         print(String(format: "cbpinnedbench dataset=%@ pages=%d op=%@ query=\"%@\" runs=%d p50_ms=%.3f p95_ms=%.3f max_ms=%.3f",
                      dataset, pages, operation, query, samples.count, s.p50, s.p95, s.max))
+    }
+
+    private static func reportSources(dataset: String, pages: Int, source: String, operation: String, samples: [Double]) {
+        let s = stats(samples)
+        print(String(format: "cbpinnedsources dataset=%@ pages=%d source=%@ op=%@ query=\"*\" runs=%d p50_ms=%.3f p95_ms=%.3f max_ms=%.3f",
+                     dataset, pages, source, operation, samples.count, s.p50, s.p95, s.max))
     }
 
     // MARK: Data
