@@ -370,26 +370,8 @@ nonisolated struct DragSnapshot {
         if let hit, let hitIndex, case .folder(let id) = hit.item, band == .below,
            folderByID[id] != nil, !blocked.contains(id),
            hitIndex + 1 >= rows.count || rows[hitIndex + 1].depth <= hit.depth {
-            // The folder whose own bottom strip this is can take the row inside as its last child. Sliding right below
-            // the shut Old inside Docs goes inside Old, before the climb out to Docs and Work.
-            if setIn((folderDepth[id] ?? 0) + 1) {
-                let end = blockEnd(from: hitIndex)
-                return BoundaryLanding(level: (folderDepth[id] ?? 0) + 1, folder: id,
-                                       index: folderEnd[id] ?? index,
-                                       above: nearestShown(atOrBefore: end), below: nearestShown(atOrAfter: end + 1))
-            }
-            guard let folderID = blockEndingFolder(of: hit, at: hitIndex) else { return nil }
             let end = blockEnd(from: hitIndex)
-            let above = nearestShown(atOrBefore: end)
-            let below = nearestShown(atOrAfter: end + 1)
-            let place = folderEnd[folderID] ?? index
-            let inside = (folderDepth[folderID] ?? 0) + 1
-            if setIn(inside) {
-                return BoundaryLanding(level: inside, folder: folderID, index: place, above: above, below: below)
-            }
-            // Out of it: after it at its own level, as its sibling, not at the level of whatever row comes next.
-            return BoundaryLanding(level: folderDepth[folderID] ?? 0, folder: folderParent[folderID],
-                                   index: place, above: above, below: below)
+            return blockLadder(startingAt: id, endingAt: end, fallbackIndex: index, setIn: setIn)
         }
         // 2. Just below the last row of a folder's block, and below a row with no children. The gap under a folder's
         // own row is ordinary: it goes inside as the folder's first child. Dropping a row at the top inside a folder is
@@ -397,49 +379,46 @@ nonisolated struct DragSnapshot {
         guard let rawAbove, let rawAboveIndex = rows.firstIndex(of: rawAbove) else { return nil }
         // The folder whose block just ended can take the row inside as its last child, before the climb out through
         // its parents. Below the shut Old inside Docs, sliding right still goes inside Old.
-        if case .folder(let aboveID) = rawAbove.item, folderByID[aboveID] != nil, !blocked.contains(aboveID),
-           blockEnd(from: rawAboveIndex) == rawAboveIndex {
-            let end = blockEnd(from: rawAboveIndex)
-            let above = nearestShown(atOrBefore: end)
-            let below = nearestShown(atOrAfter: end + 1)
-            let place = folderEnd[aboveID] ?? index
-            let inside = (folderDepth[aboveID] ?? 0) + 1
-            if setIn(inside) {
-                return BoundaryLanding(level: inside, folder: aboveID, index: place, above: above, below: below)
-            }
+        if case .folder(let aboveID) = rawAbove.item {
+            guard folderByID[aboveID] != nil, !blocked.contains(aboveID),
+                  blockEnd(from: rawAboveIndex) == rawAboveIndex else { return nil }
+            return blockLadder(startingAt: aboveID, endingAt: rawAboveIndex, fallbackIndex: index, setIn: setIn)
         }
         guard let folderID = blockEndingFolder(of: rawAbove, at: rawAboveIndex) else { return nil }
         // A row below still inside the folder is an ordinary gap, not the block's end.
         if let shownBelow, isInside(shownBelow.item, folder: folderID) { return nil }
-        let place = folderEnd[folderID] ?? index
-        let folderRow: Bool = if case .folder = rawAbove.item { true } else { false }
-        // A page at the end of nested folders sits at the end of each of their blocks too. The pointer's own place
-        // can pick any of their levels, so a row can land as a sibling of the inner folder, not only inside it or
-        // past the outermost block.
-        if !folderRow {
-            var parent: UUID? = folderID
-            var level = rawAbove.depth
-            while let folder = parent, level > 0 {
-                if setIn(level) {
-                    return BoundaryLanding(level: level, folder: folder, index: place,
-                                           above: shownAbove, below: shownBelow)
-                }
-                parent = folderParent[folder]
-                level -= 1
+        return blockLadder(startingAt: folderID, endingAt: rawAboveIndex, fallbackIndex: index, setIn: setIn)
+    }
+
+    /// Every landing a gap at the end of a block offers: inside each folder whose visible block ends there, then
+    /// after the outermost such folder at its sibling level. The pointer's carried row picks the deepest level it
+    /// has moved into, so each indentation step is reachable.
+    private func blockLadder(startingAt start: UUID, endingAt end: Int, fallbackIndex index: Int,
+                             setIn: (Int) -> Bool) -> BoundaryLanding? {
+        guard folderByID[start] != nil, !blocked.contains(start) else { return nil }
+        let after = nearestShown(atOrAfter: end + 1)
+        var chain = [start]
+        var current = start
+        while let up = folderParent[current], folderByID[up] != nil, !blocked.contains(up),
+              after.map({ !isInside($0.item, folder: up) }) ?? true {
+            chain.append(up)
+            current = up
+        }
+        guard let outermost = chain.last else { return nil }
+        let above = nearestShown(atOrBefore: end)
+        let below = nearestShown(atOrAfter: end + 1)
+        let place = folderEnd[outermost] ?? index
+        for folder in chain {
+            // A closed folder takes a drop only on its row's middle. Its bottom gap offers its parent's levels, never
+            // the closed folder itself.
+            if folder == start, folderByID[folder]?.isOpen == false { continue }
+            let level = (folderDepth[folder] ?? 0) + 1
+            if setIn(level) {
+                return BoundaryLanding(level: level, folder: folder, index: place, above: above, below: below)
             }
         }
-        let inside = folderRow ? (folderDepth[folderID] ?? 0) + 1 : rawAbove.depth
-        if setIn(inside) {
-            return BoundaryLanding(level: inside, folder: folderID, index: place, above: shownAbove, below: shownBelow)
-        }
-        // Out of a folder row: after it at its own level, as its sibling. Out of a page: as the rows have always read
-        // it, after the folder's whole block at the level of the row below.
-        if folderRow {
-            return BoundaryLanding(level: folderDepth[folderID] ?? 0, folder: folderParent[folderID],
-                                   index: place, above: shownAbove, below: shownBelow)
-        }
-        return BoundaryLanding(level: shownBelow?.depth ?? 0, folder: shownBelow.flatMap { parentOnTheWay(to: $0.item) },
-                               index: place, above: shownAbove, below: shownBelow)
+        let outerLevel = folderDepth[outermost] ?? 0
+        return BoundaryLanding(level: outerLevel, folder: folderParent[outermost], index: place, above: above, below: below)
     }
 
     /// The folder a gap at the bottom of a block comes after. A page's gap is its own folder, as the rows have always

@@ -546,6 +546,8 @@ final class SidebarListView: NSView {
         var originIndex = 0
         /// The folder the picked-up row sat in, when it is over the pinned rows: the same test, for a folder drop.
         var originFolder: UUID?
+        /// The row's indentation when picked up: a gap at another level is a move even if its neighbours match.
+        var originDepth = 0
         /// Over another window's sidebar: the one place its tab snapshot resolved, which the line there and the drop
         /// both read. Nil when the pointer is elsewhere or over that list's pinned rows.
         var externalDrop: SidebarDrop?
@@ -3467,6 +3469,7 @@ final class SidebarListView: NSView {
             default: nil
             }
             drag?.originFolder = start.drop?.folder ?? homeFolder
+            drag?.originDepth = rowDepth[item] ?? 0
         }
         clearRowHover()
         for item in faint { rows[item]?.alphaValue = CarriedCopy.faint }
@@ -3652,9 +3655,10 @@ final class SidebarListView: NSView {
             // A row's place can differ from its page index: above an empty folder the index is the page index, while
             // its place among the siblings changes, for a pinned page as for a folder. The line must show for that. The
             // gap it sits in now, the rows either side of it, is that place, so the answer needs no second number line.
-            if case .gap(let above, let below, _) = drop.place {
+            if case .gap(let above, let below, let depth) = drop.place {
                 let now = drag.snapshot.neighbours(of: drag.item)
                 return above == now.above && below == now.below
+                    && drop.folder == drag.originFolder && depth == drag.originDepth
             }
             return drop.index == drag.originIndex && drop.folder == drag.originFolder
         case .tabs:
